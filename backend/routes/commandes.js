@@ -4,6 +4,7 @@ const { getAdminClient, logAudit } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAnyPermission, hasPermission, requireAdmin } = require('../middleware/auth');
 const ventesBandes = require('../services/ventes_bandes');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 const COMMANDES_COMPANY_COLUMNS = ['company_id', 'companyId'];
@@ -45,82 +46,6 @@ function extractMissingColumn(error) {
   }
 
   return '';
-}
-
-function toLegacyTresoreriePayload(payload) {
-  const mapped = { ...payload };
-  if (Object.prototype.hasOwnProperty.call(mapped, 'company_id')) {
-    mapped.companyId = mapped.company_id;
-    delete mapped.company_id;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'qui_nom')) {
-    mapped.quiNom = mapped.qui_nom;
-    delete mapped.qui_nom;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'qui_prenom')) {
-    mapped.quiPrenom = mapped.qui_prenom;
-    delete mapped.qui_prenom;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'date_mouvement')) {
-    mapped.date = mapped.date_mouvement;
-    delete mapped.date_mouvement;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'reference_type')) {
-    mapped.referenceType = mapped.reference_type;
-    delete mapped.reference_type;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'reference_id')) {
-    mapped.referenceId = mapped.reference_id;
-    delete mapped.reference_id;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'externe_cle')) {
-    mapped.externeCle = mapped.externe_cle;
-    delete mapped.externe_cle;
-  }
-  return mapped;
-}
-
-function withCategoryHint(payload) {
-  const cloned = { ...payload };
-  const categoryHint = (cloned.categorie || '').toString().trim();
-  if (!categoryHint) return cloned;
-  const originalComment = (cloned.commentaire || '').toString().trim();
-  cloned.commentaire = `[Categorie: ${categoryHint}]${originalComment ? ` ${originalComment}` : ''}`;
-  return cloned;
-}
-
-async function insertTresorerieCompat(api, payload) {
-  let candidate = { ...payload };
-  let legacyAttempted = false;
-
-  for (let i = 0; i < 6; i += 1) {
-    const result = await api.from('tresorerie_mouvements').insert(candidate).select('id').maybeSingle();
-    if (!result.error) return result;
-
-    const missingColumn = extractMissingColumn(result.error);
-    if (!missingColumn) return result;
-
-    if (!legacyAttempted && missingColumn.includes('_')) {
-      candidate = toLegacyTresoreriePayload(candidate);
-      legacyAttempted = true;
-      continue;
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(candidate, missingColumn)) {
-      return result;
-    }
-
-    if (missingColumn === 'categorie') {
-      candidate = withCategoryHint(candidate);
-    }
-
-    delete candidate[missingColumn];
-  }
-
-  return {
-    data: null,
-    error: { message: 'Insertion tresorerie impossible: schema incompatible apres tentatives de fallback' },
-  };
 }
 
 function getUserName(req) {
@@ -408,13 +333,15 @@ async function listCommandesCompat(apiClient, companyId, configureQuery) {
   let hadAnySuccess = false;
 
   for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-    let query = apiClient.from('commandes').select('*').eq(companyColumn, companyId);
-    query = configureQuery ? configureQuery(query) : query;
-    const result = await query;
+    const result = await lireToutesPages(() => {
+      const query = apiClient.from('commandes').select('*').eq(companyColumn, companyId);
+      return configureQuery ? configureQuery(query) : query;
+    });
 
     if (result.error) {
       const missing = extractMissingColumn(result.error);
       if (missing === companyColumn) {
+        lastError = result.error;
         continue;
       }
       lastError = result.error;
@@ -547,11 +474,12 @@ router.get('/', requirePermission('commandes.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const cmdRes = await listCommandesCompat(client, companyId, (query) => query.order('created_at', { ascending: false }));
+    const cmdRes = await listCommandesCompat(client, companyId);
 
     if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
 
-    const rows = cmdRes.data || [];
+    const rows = (cmdRes.data || []).filter((row) => row.historique_masque !== true)
+      .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
     const clientIds = [...new Set(rows.map((r) => r.client_id).filter(Boolean))];
     const clientsMap = await getClientsMap(client, companyId, clientIds);
 
@@ -569,12 +497,13 @@ router.get('/statut/:statut', requirePermission('commandes.read'), async (req, r
     const cmdRes = await listCommandesCompat(
       client,
       companyId,
-      (query) => query.eq('statut', req.params.statut).order('created_at', { ascending: false }),
+      (query) => query.eq('statut', req.params.statut),
     );
 
     if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
 
-    const rows = cmdRes.data || [];
+    const rows = (cmdRes.data || []).filter((row) => row.historique_masque !== true)
+      .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
     const clientIds = [...new Set(rows.map((r) => r.client_id).filter(Boolean))];
     const clientsMap = await getClientsMap(client, companyId, clientIds);
 
@@ -617,6 +546,9 @@ router.post('/', requirePermission('commandes.create'), async (req, res) => {
     const companyId = await getCompanyIdForUser(apiClient, req.user.id || req.user._id);
 
     const statutInitial = (req.body.statut || 'en_attente').toString();
+    if (!ALLOWED_COMMANDE_STATUTS.has(statutInitial) || statutInitial === 'payee') {
+      return res.status(400).json({ message: 'Créez la commande avant de déclarer son paiement.' });
+    }
     const auteur = req.body.auteur || getActorLabel(req);
 
     let clientSnapshot = null;
@@ -732,7 +664,7 @@ router.put('/:id/statut', requireAnyPermission(['commandes.status.prepare', 'com
 
     const before = mapCommandeRow(current.data, null);
 
-    const historique = toArray(current.data.historique_actions);
+    const historique = [...toArray(current.data.historique_actions)];
     historique.push({
       action: 'changement_statut',
       auteur: req.body.auteur || getActorLabel(req),
@@ -763,51 +695,38 @@ router.put('/:id/statut', requireAnyPermission(['commandes.status.prepare', 'com
       };
     }
 
-    // Commande payée liée à une bande : les animaux vendus sortent de l'effectif (une seule fois).
-    let sortieBande = null;
+    let deltaBande = 0;
+    let bandeId = null;
     if (nouveauStatut === 'payee' && ventesBandes.aDeduire(current.data)) {
-      const quantite = ventesBandes.quantiteAnimaux(current.data.produits);
-      const sortie = await ventesBandes.retirerDeLaBande(apiClient, companyId, ventesBandes.bandeIdDe(current.data), quantite);
-      if (sortie.ok) {
-        sortieBande = sortie;
-        historique.push(ventesBandes.entreeHistorique(sortie.retire, sortie.bandeNom, req.body.auteur || getActorLabel(req)));
-      } else if (sortie.insuffisant) {
-        return res.status(400).json({
-          message: `${sortie.error}. Vérifiez la quantité et le prix unitaire de la commande avant de la déclarer payée.`,
-        });
-      } else {
-        console.warn('Sortie de bande impossible pour la commande', current.data.id, sortie.error);
+      bandeId = ventesBandes.bandeIdDe(current.data);
+      deltaBande = ventesBandes.quantiteAnimaux(current.data.produits);
+      const bande = await apiClient.from('bandes').select('id,nom,nombre_actuel')
+        .eq('company_id', companyId).eq('id', bandeId).maybeSingle();
+      if (bande.error) return res.status(500).json({ message: bande.error.message });
+      if (!bande.data) return res.status(409).json({ message: 'Bande liée introuvable.' });
+      if (deltaBande > Number(bande.data.nombre_actuel)) {
+        return res.status(400).json({ message: `Quantité (${deltaBande}) supérieure à l'effectif de la bande (${bande.data.nombre_actuel}).` });
       }
+      historique.push(ventesBandes.entreeHistorique(deltaBande, bande.data.nom, req.body.auteur || getActorLabel(req)));
     }
 
-    // En cas d'échec plus loin, l'effectif retiré est remis (la commande reste non payée).
-    const annulerSortie = async () => {
-      if (sortieBande) {
-        await ventesBandes.retirerDeLaBande(apiClient, companyId, ventesBandes.bandeIdDe(current.data), -sortieBande.retire);
+    let saved;
+    if (nouveauStatut === 'payee') {
+      saved = await apiClient.rpc('enregistrer_commande_atomique', {
+        p_company_id: companyId, p_commande_id: req.params.id, p_commande_avant: current.data,
+        p_mode: 'paiement', p_produits: null, p_montant: tresoreriePayload?.montant ?? null,
+        p_historique: historique, p_bande_id: bandeId, p_delta: deltaBande, p_finance: tresoreriePayload,
+      });
+      if (saved.error?.code === 'PGRST202') {
+        return res.status(503).json({ message: 'Le script SQL add_mouvements_atomiques.sql doit être exécuté avant de payer une commande.' });
       }
-    };
-
-    let tresorerieSaved = null;
-    if (tresoreriePayload && Number(tresoreriePayload.montant || 0) > 0) {
-      tresorerieSaved = await insertTresorerieCompat(apiClient, tresoreriePayload);
-      if (tresorerieSaved.error) {
-        await annulerSortie();
-        return res.status(400).json({ message: tresorerieSaved.error.message });
-      }
+      if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    } else {
+      saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
+        statut: nouveauStatut, historique_actions: historique, updated_at: new Date().toISOString(),
+      });
     }
-
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
-      statut: nouveauStatut,
-      vente_comptabilisee: nouveauStatut === 'payee' ? true : current.data.vente_comptabilisee === true,
-      dernier_mouvement_tresorerie_id: tresorerieSaved?.data?.id || current.data.dernier_mouvement_tresorerie_id || null,
-      historique_actions: historique,
-      updated_at: new Date().toISOString(),
-    });
-
-    if (saved.error) {
-      await annulerSortie();
-      return res.status(400).json({ message: saved.error.message });
-    }
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
 
     let linkedClient = null;
     if (saved.data.client_id) {
@@ -988,35 +907,10 @@ router.get('/historique/export.csv', requirePermission('commandes.historique.rea
     const apiClient = getAdminClient();
     const companyId = await getCompanyIdForUser(apiClient, req.user.id || req.user._id);
 
-    let data = [];
-    let lastError = null;
-    for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-      const result = await apiClient
-        .from('commandes')
-        .select('*')
-        .eq(companyColumn, companyId)
-        .order('updated_at', { ascending: false });
-
-      if (!result.error) {
-        data = result.data || [];
-        lastError = null;
-        break;
-      }
-
-      const missing = extractMissingColumn(result.error);
-      if (missing === companyColumn) {
-        lastError = result.error;
-        continue;
-      }
-
-      return res.status(500).json({ message: result.error.message });
-    }
-
-    if (lastError && !data.length) {
-      return res.status(500).json({ message: lastError.message });
-    }
-
-    const historiques = data.filter((row) => isCommandeHistorique(row));
+    const commandes = await listCommandesCompat(apiClient, companyId);
+    if (commandes.error) return res.status(500).json({ message: commandes.error.message });
+    const historiques = (commandes.data || []).filter((row) => isCommandeHistorique(row) && row.historique_masque !== true)
+      .sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));
     const header = [
       'id', 'client_id', 'bande_id', 'statut', 'montant_total', 'date_livraison', 'nombre_produits', 'nombre_livraisons', 'notes', 'updated_at',
     ];
@@ -1109,6 +1003,9 @@ router.put('/:id', requirePermission('commandes.update'), async (req, res) => {
       if (!ALLOWED_COMMANDE_STATUTS.has(req.body.statut)) {
         return res.status(400).json({ message: 'Statut commande invalide' });
       }
+      if (req.body.statut === 'payee') {
+        return res.status(400).json({ message: 'Utilisez l’action de paiement de la commande.' });
+      }
       updates.statut = req.body.statut;
     }
     if (req.body.dateLivraison !== undefined) updates.date_livraison = req.body.dateLivraison;
@@ -1154,104 +1051,65 @@ router.put('/:id/correction', requireAdmin, async (req, res) => {
     if (!Number.isFinite(montantTotal) || montantTotal < 0) return res.status(400).json({ message: 'Montant invalide' });
 
     const auteur = getActorLabel(req);
-    const historique = toArray(current.data.historique_actions);
+    const historique = [...toArray(current.data.historique_actions)];
     const paye = isCommandeHistorique(current.data);
     const bandeId = ventesBandes.bandeIdDe(current.data);
 
     // Effectif : on ajuste de la différence entre la nouvelle quantité et ce qui a déjà été retiré.
-    let ajustement = null;
+    let deltaBande = 0;
     if (paye && bandeId) {
       const deja = ventesBandes.quantiteDeduite(historique);
-      const delta = ventesBandes.quantiteAnimaux(produits) - deja;
-      if (delta !== 0) {
-        const sortie = await ventesBandes.retirerDeLaBande(apiClient, companyId, bandeId, delta);
-        if (!sortie.ok && sortie.insuffisant) return res.status(400).json({ message: sortie.error });
-        if (sortie.ok) {
-          ajustement = { delta, bandeId };
-          historique.push({
-            ...ventesBandes.entreeHistorique(sortie.retire, sortie.bandeNom, auteur),
-            details: delta > 0
-              ? `Correction : ${delta} sujet(s) de plus retiré(s) de la bande ${sortie.bandeNom}`
-              : `Correction : ${-delta} sujet(s) rendu(s) à la bande ${sortie.bandeNom}`,
-          });
+      deltaBande = ventesBandes.quantiteAnimaux(produits) - deja;
+      if (deltaBande !== 0) {
+        const bande = await apiClient.from('bandes').select('id,nom,nombre_actuel')
+          .eq('company_id', companyId).eq('id', bandeId).maybeSingle();
+        if (bande.error) return res.status(500).json({ message: bande.error.message });
+        if (!bande.data) return res.status(409).json({ message: 'Bande liée introuvable.' });
+        if (deltaBande > Number(bande.data.nombre_actuel)) {
+          return res.status(400).json({ message: `Quantité (${deltaBande}) supérieure à l'effectif de la bande (${bande.data.nombre_actuel}).` });
         }
+        historique.push({
+          ...ventesBandes.entreeHistorique(deltaBande, bande.data.nom, auteur),
+          details: deltaBande > 0
+            ? `Correction : ${deltaBande} sujet(s) de plus retiré(s) de la bande ${bande.data.nom}`
+            : `Correction : ${-deltaBande} sujet(s) rendu(s) à la bande ${bande.data.nom}`,
+        });
       }
     }
 
     const ancienMontant = Number(current.data.montant_total || 0);
+    const montantGlobal = montantTotal + computeFraisLivraisonTotal(current.data);
     historique.push({
       action: 'correction',
       auteur,
       details: `Commande corrigée : ${produits.map((p) => `${p.quantite} × ${p.prixUnitaire}`).join(', ')} = ${montantTotal} FCFA`
-        + (ancienMontant !== montantTotal ? ` (avant ${ancienMontant} FCFA)` : ''),
+        + (ancienMontant !== montantGlobal ? ` (avant ${ancienMontant} FCFA)` : ''),
       date: new Date().toISOString(),
     });
 
-    // Trésorerie d'abord (commande déjà payée) : on compare au mouvement réellement enregistré,
-    // pour qu'une correction relancée répare aussi un montant resté faux.
-    let tresoAvant = null;
-    const echecTreso = async (message) => {
-      if (ajustement) await ventesBandes.retirerDeLaBande(apiClient, companyId, ajustement.bandeId, -ajustement.delta);
-      return res.status(400).json({ message });
-    };
+    let finance = null;
     if (paye) {
-      const encaisse = montantTotal + computeFraisLivraisonTotal(current.data);
-      const tresoId = current.data.dernier_mouvement_tresorerie_id;
-      let recherche = apiClient.from('tresorerie_mouvements').select('id,montant').eq('company_id', companyId);
-      recherche = tresoId ? recherche.eq('id', tresoId) : recherche.eq('externe_cle', `commande:${current.data.id}:payee`);
-      const trouve = await recherche.limit(1);
-      if (trouve.error) return echecTreso(trouve.error.message);
-      const mouvement = (trouve.data || [])[0];
-      if (mouvement) {
-        if (Number(mouvement.montant || 0) !== encaisse) {
-          const maj = await apiClient.from('tresorerie_mouvements').update({ montant: encaisse })
-            .eq('company_id', companyId).eq('id', mouvement.id);
-          if (maj.error) return echecTreso(maj.error.message);
-          tresoAvant = { id: mouvement.id, montant: Number(mouvement.montant || 0) };
-        }
-      } else if (encaisse > 0) {
-        const userName = getUserName(req);
-        const cree = await insertTresorerieCompat(apiClient, {
-          company_id: companyId,
-          nature: 'entree',
-          source: 'vente',
-          qui_nom: userName.quiNom,
-          qui_prenom: userName.quiPrenom,
-          categorie: 'vente',
-          type: 'Commande client',
-          montant: encaisse,
-          date_mouvement: new Date().toISOString(),
-          commentaire: `Commande ${current.data.id} corrigée (produits + livraison)`,
-          reference_type: 'Commande',
-          reference_id: current.data.id,
-          externe_cle: `commande:${current.data.id}:payee`,
-        });
-        if (cree.error) return echecTreso(cree.error.message);
-        tresoAvant = { id: cree.data?.id, cree: true };
-      }
+      const userName = getUserName(req);
+      finance = {
+        nature: 'entree', source: 'vente', qui_nom: userName.quiNom, qui_prenom: userName.quiPrenom,
+        categorie: 'vente', type: 'Commande client', montant: montantGlobal,
+        date_mouvement: new Date().toISOString(),
+        commentaire: `Commande ${current.data.id} corrigée (produits + livraison)`,
+        reference_type: 'Commande', reference_id: current.data.id,
+        externe_cle: `commande:${current.data.id}:payee`,
+      };
     }
 
-    const annulerTreso = async () => {
-      if (!tresoAvant?.id) return;
-      if (tresoAvant.cree) {
-        await apiClient.from('tresorerie_mouvements').delete().eq('company_id', companyId).eq('id', tresoAvant.id);
-      } else {
-        await apiClient.from('tresorerie_mouvements').update({ montant: tresoAvant.montant }).eq('company_id', companyId).eq('id', tresoAvant.id);
-      }
-    };
-
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
-      produits,
-      montant_total: montantTotal,
-      historique_actions: historique,
-      ...(tresoAvant?.cree && tresoAvant.id ? { dernier_mouvement_tresorerie_id: tresoAvant.id, vente_comptabilisee: true } : {}),
-      updated_at: new Date().toISOString(),
+    const saved = await apiClient.rpc('enregistrer_commande_atomique', {
+      p_company_id: companyId, p_commande_id: req.params.id, p_commande_avant: current.data,
+      p_mode: 'correction', p_produits: produits, p_montant: montantGlobal,
+      p_historique: historique, p_bande_id: bandeId || null, p_delta: deltaBande, p_finance: finance,
     });
-    if (saved.error) {
-      if (ajustement) await ventesBandes.retirerDeLaBande(apiClient, companyId, ajustement.bandeId, -ajustement.delta);
-      await annulerTreso();
-      return res.status(400).json({ message: saved.error.message });
+    if (saved.error?.code === 'PGRST202') {
+      return res.status(503).json({ message: 'Le script SQL add_mouvements_atomiques.sql doit être exécuté avant de corriger une commande.' });
     }
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
 
     await safeAudit(apiClient, {
       userId: req.user.id || req.user._id,
@@ -1273,10 +1131,11 @@ router.post('/rattrapage-effectifs-bandes', requireAdmin, async (req, res) => {
   try {
     const apiClient = getAdminClient();
     const companyId = await getCompanyIdForUser(apiClient, req.user.id || req.user._id);
-    const cmdRes = await listCommandesCompat(apiClient, companyId, (query) => query.order('created_at', { ascending: true }));
+    const cmdRes = await listCommandesCompat(apiClient, companyId);
     if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
 
-    const aTraiter = (cmdRes.data || []).filter((row) => isCommandeHistorique(row) && ventesBandes.aDeduire(row));
+    const aTraiter = (cmdRes.data || []).filter((row) => isCommandeHistorique(row) && ventesBandes.aDeduire(row))
+      .sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
     let commandes = 0;
     let sujets = 0;
     const ignorees = [];
@@ -1311,53 +1170,17 @@ router.delete('/historique/all', requireAdmin, async (req, res) => {
     const apiClient = getAdminClient();
     const companyId = await getCompanyIdForUser(apiClient, req.user.id || req.user._id);
 
-    let totalDeleted = 0;
-
-    const statusFilters = [
-      { column: 'statut', value: 'payee' },
-      { column: 'status', value: 'payee' },
-    ];
-
-    for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-      const idsSet = new Set();
-
-      for (const filter of statusFilters) {
-        const selectRes = await apiClient
-          .from('commandes')
-          .select('id')
-          .eq(companyColumn, companyId)
-          .eq(filter.column, filter.value);
-
-        if (selectRes.error) {
-          const missing = extractMissingColumn(selectRes.error);
-          if (missing === companyColumn || missing === filter.column) continue;
-          return res.status(500).json({ message: selectRes.error.message });
-        }
-
-        for (const row of (selectRes.data || [])) {
-          if (row?.id) idsSet.add(row.id);
-        }
+    const saved = await apiClient.from('commandes')
+      .update({ historique_masque: true }, { count: 'exact' })
+      .eq('company_id', companyId)
+      .eq('statut', 'payee');
+    if (saved.error) {
+      if ((saved.error.message || '').includes('historique_masque')) {
+        return res.status(503).json({ message: 'Le script SQL add_masquage_historiques.sql doit être exécuté avant de masquer l’historique.' });
       }
-
-      const ids = Array.from(idsSet);
-      if (!ids.length) continue;
-
-      const delRes = await apiClient
-        .from('commandes')
-        .delete()
-        .eq(companyColumn, companyId)
-        .in('id', ids);
-
-      if (delRes.error) {
-        const missing = extractMissingColumn(delRes.error);
-        if (missing === companyColumn) continue;
-        return res.status(500).json({ message: delRes.error.message });
-      }
-
-      totalDeleted += ids.length;
+      return res.status(500).json({ message: saved.error.message });
     }
-
-    return res.json({ message: 'Historique des commandes supprimé', deletedCount: totalDeleted });
+    return res.json({ message: 'Historique des commandes masqué', deletedCount: saved.count || 0 });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }

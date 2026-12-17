@@ -167,6 +167,9 @@ void main() {
       expect(postePour('autre chose').libelle, 'Autre chose');
       expect(activiteLibelle('HORS BUSINESS'), 'Hors activité');
       expect(mvts[1].signe, -10000);
+      expect(mvts[0].lieAOperation, isFalse);
+      expect(mvts[2].lieAOperation, isTrue);
+      expect(mvts[5].lieAOperation, isTrue);
     });
 
     test('totaux du mois, 6 derniers mois, postes et variation', () {

@@ -639,7 +639,7 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
     const mortaliteJour = Number(req.body.mortaliteJour);
     const observations = (req.body.observations || '').toString().trim();
 
-    if (alimentationKg <= 0 || Number.isNaN(mortaliteJour) || mortaliteJour < 0 || observations.length === 0) {
+    if (!Number.isFinite(alimentationKg) || alimentationKg <= 0 || !Number.isInteger(mortaliteJour) || mortaliteJour < 0 || observations.length === 0) {
       return res.status(400).json({ message: 'Les champs obligatoires du suivi sont: alimentationKg, mortaliteJour, observations' });
     }
     if (!alimentationStockId) {
@@ -651,6 +651,9 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
     const bande = mapBandeRow(bandeRow);
+    if (mortaliteJour > bande.nombreActuel) {
+      return res.status(400).json({ message: 'La mortalité dépasse le nombre de sujets présents dans la bande.' });
+    }
 
     const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', alimentationStockId).maybeSingle();
     if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
@@ -677,7 +680,7 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
     const newMortalite = Number(bande.mortaliteTotale || 0) + mortaliteJour;
     const newNombreActuel = Math.max(0, Number(bande.nombreActuel || 0) - mortaliteJour);
 
-    const stockMouvements = toArray(stockRes.data.mouvements);
+    const stockMouvements = [...toArray(stockRes.data.mouvements)];
     stockMouvements.push({
       _id: crypto.randomUUID(),
       suiviId: suivi._id,
@@ -690,27 +693,19 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
       coutUnitaire: Number(stockRes.data.prix_unitaire || 0),
     });
 
-    const stockSave = await updateStockCompat(api, companyId, stockRes.data.id, {
-      quantite_actuelle: Number(stockRes.data.quantite_actuelle || 0) - alimentationKg,
-      mouvements: stockMouvements,
-      updated_at: new Date().toISOString(),
+    const saved = await api.rpc('corriger_suivi_bande_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_suivi_avant: bandeRow.suivi_journalier, p_initial_avant: bandeRow.nombre_initial,
+      p_nombre_avant: bandeRow.nombre_actuel, p_mortalite_avant: bandeRow.mortalite_totale,
+      p_suivi_apres: suivis, p_nombre_apres: newNombreActuel, p_mortalite_apres: newMortalite,
+      p_stock_id: stockRes.data.id, p_stock_quantite_avant: stockRes.data.quantite_actuelle,
+      p_stock_mouvements_avant: stockRes.data.mouvements,
+      p_stock_quantite_apres: Number(stockRes.data.quantite_actuelle) - alimentationKg,
+      p_stock_mouvements_apres: stockMouvements,
     });
-    if (stockSave.error) return res.status(400).json({ message: stockSave.error.message });
-
-    const saved = await api
-      .from('bandes')
-      .update({
-        suivi_journalier: suivis,
-        mortalite_totale: newMortalite,
-        nombre_actuel: newNombreActuel,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('company_id', companyId)
-      .eq('id', bande._id)
-      .select('*')
-      .single();
-
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL de correction du suivi dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -961,7 +956,7 @@ router.post('/:id/mortalite', requirePermission('bandes.mortalite.create'), asyn
     const mortaliteJour = Number(req.body.mortaliteJour);
     const observations = (req.body.observations || '').toString().trim();
 
-    if (Number.isNaN(mortaliteJour) || mortaliteJour <= 0) {
+    if (!Number.isInteger(mortaliteJour) || mortaliteJour <= 0) {
       return res.status(400).json({ message: 'La mortalité du jour doit être supérieure à 0' });
     }
 
@@ -970,6 +965,9 @@ router.post('/:id/mortalite', requirePermission('bandes.mortalite.create'), asyn
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
     const bande = mapBandeRow(bandeRow);
+    if (mortaliteJour > bande.nombreActuel) {
+      return res.status(400).json({ message: 'La mortalité dépasse le nombre de sujets présents dans la bande.' });
+    }
 
     const suivi = {
       _id: crypto.randomUUID(),
@@ -989,20 +987,17 @@ router.post('/:id/mortalite', requirePermission('bandes.mortalite.create'), asyn
     const newMortalite = Number(bande.mortaliteTotale || 0) + mortaliteJour;
     const newNombreActuel = Math.max(0, Number(bande.nombreActuel || 0) - mortaliteJour);
 
-    const saved = await api
-      .from('bandes')
-      .update({
-        suivi_journalier: suivis,
-        mortalite_totale: newMortalite,
-        nombre_actuel: newNombreActuel,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('company_id', companyId)
-      .eq('id', bande._id)
-      .select('*')
-      .single();
-
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await api.rpc('corriger_suivi_bande_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_suivi_avant: bandeRow.suivi_journalier, p_initial_avant: bandeRow.nombre_initial,
+      p_nombre_avant: bandeRow.nombre_actuel, p_mortalite_avant: bandeRow.mortalite_totale,
+      p_suivi_apres: suivis, p_nombre_apres: newNombreActuel, p_mortalite_apres: newMortalite,
+      p_stock_id: null, p_stock_quantite_avant: null, p_stock_mouvements_avant: null,
+      p_stock_quantite_apres: null, p_stock_mouvements_apres: null,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL de correction du suivi dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

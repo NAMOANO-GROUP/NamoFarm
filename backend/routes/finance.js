@@ -3,6 +3,7 @@ const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAdmin } = require('../middleware/auth');
 const { parseBorneDate } = require('../services/finance_dates');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 const COMMANDES_COMPANY_COLUMNS = ['company_id', 'companyId'];
@@ -179,6 +180,13 @@ function mapMouvement(row) {
   };
 }
 
+function mouvementLie(row) {
+  const source = (row.source || '').toString().toLowerCase();
+  const reference = (row.reference_type || row.referenceType || '').toString().toLowerCase();
+  return ['vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel'].includes(source)
+    || ['commande', 'stock', 'cheptel'].includes(reference);
+}
+
 function inWeekdays(rowDate, weekdays) {
   if (!weekdays.length) return true;
   const d = new Date(rowDate);
@@ -213,10 +221,10 @@ function isPaidCommande(row) {
 async function fetchCommandesCompat(api, companyId) {
   let lastError = null;
   for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-    const result = await api
+    const result = await lireToutesPages(() => api
       .from('commandes')
       .select('*')
-      .eq(companyColumn, companyId);
+      .eq(companyColumn, companyId));
 
     if (!result.error) {
       return { data: result.data || [], error: null };
@@ -240,11 +248,11 @@ async function fetchCommandesCompat(api, companyId) {
 // à la bande pour un coût de revient exact. Retourne une Map bandeId -> montant.
 async function fetchConsommationByBande(api, companyId) {
   const consoByBande = new Map();
-  const stocksRes = await api
+  const stocksRes = await lireToutesPages(() => api
     .from('stocks')
-    .select('mouvements')
-    .eq('company_id', companyId);
-  if (stocksRes.error) return consoByBande;
+    .select('id,mouvements')
+    .eq('company_id', companyId));
+  if (stocksRes.error) throw new Error(`Impossible de charger la consommation de stock : ${stocksRes.error.message}`);
 
   for (const stock of stocksRes.data || []) {
     const mouvements = Array.isArray(stock.mouvements) ? stock.mouvements : [];
@@ -268,16 +276,12 @@ router.get('/rapprochement', requirePermission('finance.read'), async (req, res)
     const dateFrom = toIsoDate(req.query.dateFrom);
     const dateTo = toIsoDate(req.query.dateTo);
 
-    let query = api
-      .from('tresorerie_mouvements')
-      .select('*')
-      .eq('company_id', companyId)
-      .order('date_mouvement', { ascending: false });
-
-    if (dateFrom) query = query.gte('date_mouvement', dateFrom);
-    if (dateTo) query = query.lte('date_mouvement', dateTo);
-
-    const mouvementsRes = await query.limit(5000);
+    const mouvementsRes = await lireToutesPages(() => {
+      let query = api.from('tresorerie_mouvements').select('*').eq('company_id', companyId);
+      if (dateFrom) query = query.gte('date_mouvement', dateFrom);
+      if (dateTo) query = query.lte('date_mouvement', dateTo);
+      return query;
+    });
     if (mouvementsRes.error) return res.status(500).json({ message: mouvementsRes.error.message });
 
     let caisseNet = 0;
@@ -334,12 +338,12 @@ router.get('/budget-previsionnel', requirePermission('finance.read'), async (req
     const horizonMonths = Math.min(Math.max(Number(req.query.months || 6), 1), 24);
 
     const historyFrom = shiftMonth(new Date(), -12).toISOString();
-    const mouvRes = await api
+    const mouvRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
-      .select('nature,montant,date_mouvement')
+      .select('id,nature,montant,date_mouvement')
       .eq('company_id', companyId)
       .gte('date_mouvement', historyFrom)
-      .order('date_mouvement', { ascending: true });
+      .lte('date_mouvement', new Date().toISOString()));
 
     if (mouvRes.error) return res.status(500).json({ message: mouvRes.error.message });
 
@@ -386,22 +390,19 @@ router.get('/marge-par-bande', requirePermission('finance.read'), async (req, re
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const bandesRes = await api
+    const bandesRes = await lireToutesPages(() => api
       .from('bandes')
       .select('id,nom,statut,date_ouverture,date_fermeture')
-      .eq('company_id', companyId)
-      .order('date_ouverture', { ascending: false })
-      .limit(200);
+      .eq('company_id', companyId));
     if (bandesRes.error) return res.status(500).json({ message: bandesRes.error.message });
 
     const commandesRes = await fetchCommandesCompat(api, companyId);
     if (commandesRes.error) return res.status(500).json({ message: commandesRes.error.message });
 
-    const mouvRes = await api
+    const mouvRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
-      .select('nature,montant,reference_type,reference_id,commentaire')
-      .eq('company_id', companyId)
-      .limit(8000);
+      .select('id,nature,montant,reference_type,reference_id,commentaire')
+      .eq('company_id', companyId));
     if (mouvRes.error) return res.status(500).json({ message: mouvRes.error.message });
 
     const revenusByBande = new Map();
@@ -463,7 +464,7 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
 
     const colonnesBandes = 'id,nom,statut,type_volaille,nombre_initial,nombre_actuel,mortalite_totale,cout_fixe_par_sujet,amortissement_par_sujet,objectif_poids_g,suivi_journalier,date_ouverture,date_fermeture';
     const lireBandes = (colonnes) =>
-      api.from('bandes').select(colonnes).eq('company_id', companyId).order('date_ouverture', { ascending: false }).limit(300);
+      lireToutesPages(() => api.from('bandes').select(colonnes).eq('company_id', companyId));
     let bandesRes = await lireBandes(`${colonnesBandes},cout_fixe_forfait,amortissement_forfait`);
     // Colonnes de forfait pas encore créées (script add_bandes_couts_forfait.sql) : forfaits à zéro.
     if (bandesRes.error && /forfait/i.test(bandesRes.error.message || '')) bandesRes = await lireBandes(colonnesBandes);
@@ -472,11 +473,10 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
     const commandesRes = await fetchCommandesCompat(api, companyId);
     if (commandesRes.error) return res.status(500).json({ message: commandesRes.error.message });
 
-    const mouvRes = await api
+    const mouvRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
       .select('*')
-      .eq('company_id', companyId)
-      .limit(12000);
+      .eq('company_id', companyId));
     if (mouvRes.error) return res.status(500).json({ message: mouvRes.error.message });
 
     const revenusByBande = new Map();
@@ -509,13 +509,19 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
 
     function lastPoidsKg(bande) {
       const suivi = Array.isArray(bande.suivi_journalier) ? bande.suivi_journalier : [];
-      let maxG = 0;
+      let dernierG = 0;
+      let derniereDate = -Infinity;
       for (const s of suivi) {
+        if (!s.date) continue;
         const g = Number(s.poidsMotenG || s.poidsMoyenG || 0);
-        if (g > maxG) maxG = g;
+        const date = new Date(s.date).getTime();
+        if (g > 0 && !Number.isNaN(date) && date >= derniereDate) {
+          dernierG = g;
+          derniereDate = date;
+        }
       }
-      if (maxG <= 0) maxG = Number(bande.objectif_poids_g || 0);
-      return maxG > 0 ? maxG / 1000 : 0;
+      if (dernierG <= 0) dernierG = Number(bande.objectif_poids_g || 0);
+      return dernierG > 0 ? dernierG / 1000 : 0;
     }
 
     const consoByBande = await fetchConsommationByBande(api, companyId);
@@ -534,7 +540,7 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
       // Animaux encore dans la bande (les ventes payées et les morts en sont retirées).
       const effectifVivant = nombreActuel;
       // Animaux élevés jusqu'au bout (vendus ou encore présents) : base des coûts par sujet.
-      const effectifProduit = Math.max(0, nombreInitial - mortalite) || nombreActuel || nombreInitial;
+      const effectifProduit = Math.max(0, nombreInitial - mortalite);
       const coutFixeParSujet = Number(b.cout_fixe_par_sujet || 0);
       const amortissementParSujet = Number(b.amortissement_par_sujet || 0);
       const coutFixeForfait = Number(b.cout_fixe_forfait || 0);
@@ -617,12 +623,11 @@ router.get('/projection-tresorerie', requirePermission('finance.read'), async (r
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const horizonMonths = Math.min(Math.max(Number(req.query.months || 6), 1), 24);
 
-    const allMouvRes = await api
+    const allMouvRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
-      .select('nature,montant,date_mouvement')
+      .select('id,nature,montant,date_mouvement')
       .eq('company_id', companyId)
-      .order('date_mouvement', { ascending: true })
-      .limit(15000);
+      .lte('date_mouvement', new Date().toISOString()));
     if (allMouvRes.error) return res.status(500).json({ message: allMouvRes.error.message });
 
     let soldeActuel = 0;
@@ -807,27 +812,24 @@ router.get('/mouvements/export.csv', requirePermission('finance.read'), async (r
     const dateTo = parseBorneDate(dateToRaw, true);
     if (dateTo) toDate = dateTo;
 
-    let query = api
-      .from('tresorerie_mouvements')
-      .select('*')
-      .eq('company_id', companyId)
-      .order('date_mouvement', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    if (fromDate) query = query.gte('date_mouvement', fromDate.toISOString());
-    if (toDate) query = query.lte('date_mouvement', toDate.toISOString());
-
-    if (sourcesRaw) {
-      const sourceList = sourcesRaw.split(',').map((s) => s.trim()).filter(Boolean);
-      if (sourceList.length > 0) query = query.in('source', sourceList);
-    } else if (source) {
-      query = query.eq('source', source);
-    }
-
-    const { data, error } = await query.limit(5000);
+    const { data, error } = await lireToutesPages(() => {
+      let query = api.from('tresorerie_mouvements').select('*').eq('company_id', companyId);
+      if (fromDate) query = query.gte('date_mouvement', fromDate.toISOString());
+      if (toDate) query = query.lte('date_mouvement', toDate.toISOString());
+      if (sourcesRaw) {
+        const sourceList = sourcesRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (sourceList.length > 0) query = query.in('source', sourceList);
+      } else if (source) {
+        query = query.eq('source', source);
+      }
+      return query;
+    });
     if (error) return res.status(500).json({ message: error.message });
 
-    const filtered = (data || []).filter((row) => inWeekdays(row.date_mouvement, weekdays)).map(mapMouvement);
+    const filtered = (data || []).filter((row) => inWeekdays(row.date_mouvement, weekdays))
+      .sort((a, b) => new Date(b.date_mouvement) - new Date(a.date_mouvement)
+        || new Date(b.created_at || 0) - new Date(a.created_at || 0))
+      .map(mapMouvement);
     const header = [
       'id', 'nature', 'source', 'qui_nom', 'qui_prenom', 'categorie', 'type', 'montant', 'date', 'commentaire', 'reference_type', 'reference_id', 'created_at',
     ];
@@ -857,10 +859,11 @@ router.get('/mouvements/export.csv', requirePermission('finance.read'), async (r
 });
 
 async function calculerSolde(api, companyId) {
-  const { data, error } = await api
+  const { data, error } = await lireToutesPages(() => api
     .from('tresorerie_mouvements')
-    .select('nature,montant')
-    .eq('company_id', companyId);
+    .select('id,nature,montant')
+    .eq('company_id', companyId)
+    .lte('date_mouvement', new Date().toISOString()));
   if (error) throw new Error(error.message);
 
   let totalEntrees = 0;
@@ -933,15 +936,12 @@ router.get('/depenses-par-categorie', requirePermission('finance.read'), async (
     const dateFrom = toIsoDate(req.query.dateFrom);
     const dateTo = toIsoDate(req.query.dateTo);
 
-    let query = api
-      .from('tresorerie_mouvements')
-      .select('*')
-      .eq('company_id', companyId)
-      .eq('nature', 'sortie');
-    if (dateFrom) query = query.gte('date_mouvement', dateFrom);
-    if (dateTo) query = query.lte('date_mouvement', dateTo);
-
-    const { data, error } = await query.limit(20000);
+    const { data, error } = await lireToutesPages(() => {
+      let query = api.from('tresorerie_mouvements').select('*').eq('company_id', companyId).eq('nature', 'sortie');
+      if (dateFrom) query = query.gte('date_mouvement', dateFrom);
+      if (dateTo) query = query.lte('date_mouvement', dateTo);
+      return query;
+    });
     if (error) return res.status(500).json({ message: error.message });
 
     const byCat = new Map();
@@ -1066,6 +1066,9 @@ router.put('/mouvements/:id', requirePermission('finance.write'), async (req, re
       .maybeSingle();
     if (existing.error) return res.status(500).json({ message: existing.error.message });
     if (!existing.data) return res.status(404).json({ message: 'Transaction non trouvée' });
+    if (mouvementLie(existing.data)) {
+      return res.status(409).json({ message: 'Ce mouvement est lié à une opération et ne peut pas être modifié dans Finance.' });
+    }
 
     const updates = {};
 
@@ -1125,6 +1128,13 @@ router.delete('/mouvements/:id', requireAdmin, async (req, res) => {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+
+    const existing = await api.from('tresorerie_mouvements').select('*').eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+    if (existing.error) return res.status(500).json({ message: existing.error.message });
+    if (!existing.data) return res.status(404).json({ message: 'Transaction non trouvée' });
+    if (mouvementLie(existing.data)) {
+      return res.status(409).json({ message: 'Ce mouvement est lié à une opération et ne peut pas être supprimé dans Finance.' });
+    }
 
     const deleted = await api
       .from('tresorerie_mouvements')

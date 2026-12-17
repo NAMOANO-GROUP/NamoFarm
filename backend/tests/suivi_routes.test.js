@@ -55,7 +55,7 @@ test.beforeEach(() => {
     nombre_actuel: 97, mortalite_totale: 3,
     suivi_journalier: [{ _id: 's1', date: '2026-10-02T00:00:00.000Z', mortaliteJour: 3, alimentationKg: 10, alimentationStockId: 'st1', champHistorique: 'conservé' }],
   };
-  stock = { id: 'st1', quantite_actuelle: 90, mouvements: [{ suiviId: 's1', quantite: 10 }] };
+  stock = { id: 'st1', categorie: 'aliment', quantite_actuelle: 90, mouvements: [{ suiviId: 's1', quantite: 10 }] };
   rpcCalls = [];
   rpcError = null;
 });
@@ -99,6 +99,38 @@ test('absence de migration SQL signalée explicitement', async () => {
     method: 'PUT', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ revision: rev, observations: 'texte corrigé' }),
   });
+
   assert.equal(res.status, 503);
   assert.match((await res.json()).message, /script SQL/);
+});
+
+test('refuse une mortalité supérieure aux sujets présents', async () => {
+  const res = await fetch(`${url}/mortalite`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mortaliteJour: 98 }),
+  });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).message, /dépasse/);
+});
+
+test('création du suivi lie stock et bande atomiquement', async () => {
+  const res = await fetch(`${url}/suivi`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ alimentationKg: 4, alimentationStockId: 'st1', mortaliteJour: 2, observations: 'Contrôle' }),
+  });
+  assert.equal(res.status, 201);
+  assert.equal(rpcCalls[0].name, 'corriger_suivi_bande_atomique');
+  assert.equal(rpcCalls[0].args.p_stock_mouvements_avant.length, 1);
+  assert.equal(rpcCalls[0].args.p_stock_quantite_apres, 86);
+  assert.equal(rpcCalls[0].args.p_nombre_apres, 95);
+});
+
+test('conflit de mortalité signalé sans écriture partielle', async () => {
+  rpcError = { code: '40001', message: 'Bande modifiée' };
+  const res = await fetch(`${url}/mortalite`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mortaliteJour: 2 }),
+  });
+  assert.equal(res.status, 409);
+  assert.equal(bande.nombre_actuel, 97);
 });

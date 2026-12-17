@@ -579,14 +579,14 @@ class _StocksScreenState extends State<StocksScreen> {
                 final ok = await rootContext.read<StocksProvider>().effacerHistorique(stock.id!);
                 if (!mounted) return;
                 messenger.showSnackBar(
-                  SnackBar(content: Text(ok ? 'Historique effacé' : 'Suppression impossible')),
+                  SnackBar(content: Text(ok ? 'Historique masqué, données conservées pour les calculs' : 'Masquage impossible')),
                 );
                 if (ok) {
                   navigator.pop();
                 }
               },
               icon: const Icon(Icons.delete_sweep),
-              label: const Text('Effacer historique'),
+              label: const Text('Masquer historique'),
             ),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer')),
         ],

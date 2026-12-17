@@ -105,26 +105,6 @@ function getUserName(req) {
   return { quiNom: local || 'Utilisateur', quiPrenom: local || 'Utilisateur' };
 }
 
-function extractMissingColumn(error) {
-  const message = (error?.message || '').toString();
-  const match = message.match(/Could not find the '([^']+)' column/i);
-  return match?.[1] || '';
-}
-
-// Insert a treasury movement, tolerating a prod schema that lacks some optional
-// columns (strips unknown columns and retries).
-async function insertTresorerieCompat(api, payload) {
-  let candidate = { ...payload };
-  for (let i = 0; i < 8; i += 1) {
-    const result = await api.from('tresorerie_mouvements').insert(candidate).select('*').maybeSingle();
-    if (!result.error) return result;
-    const missing = extractMissingColumn(result.error);
-    if (!missing || !Object.prototype.hasOwnProperty.call(candidate, missing)) return result;
-    delete candidate[missing];
-  }
-  return { data: null, error: { message: 'Insertion tresorerie impossible (schema)' } };
-}
-
 router.get('/', requirePermission('cheptel.read'), async (req, res) => {
   try {
     const client = getAdminClient();
@@ -238,11 +218,11 @@ router.post('/:id/mouvements', requirePermission('cheptel.write'), async (req, r
     const type = (req.body.type || '').toString();
     if (!ALL_TYPES.has(type)) return res.status(400).json({ message: 'Type de mouvement invalide' });
     const quantite = Number(req.body.quantite || 0);
-    if (Number.isNaN(quantite) || quantite < 0) return res.status(400).json({ message: 'Quantité invalide' });
+    if (!Number.isInteger(quantite) || quantite < 0) return res.status(400).json({ message: 'Quantité invalide' });
 
     const montantRaw = req.body.montant;
     const montant = Number(montantRaw ?? 0);
-    if (montantRaw !== undefined && montantRaw !== null && montantRaw !== '' && (Number.isNaN(montant) || montant < 0)) {
+    if (montantRaw !== undefined && montantRaw !== null && montantRaw !== '' && (!Number.isFinite(montant) || montant < 0)) {
       return res.status(400).json({ message: 'Montant invalide' });
     }
 
@@ -255,7 +235,7 @@ router.post('/:id/mouvements', requirePermission('cheptel.write'), async (req, r
     if (current.error) return res.status(400).json({ message: current.error.message });
     if (!current.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
 
-    const mouvements = readMouvements(current.data);
+    const mouvements = [...readMouvements(current.data)];
     const nouveauMvt = {
       _id: crypto.randomUUID(),
       date: req.body.date || new Date().toISOString(),
@@ -270,44 +250,41 @@ router.post('/:id/mouvements', requirePermission('cheptel.write'), async (req, r
     const effectif = recomputeEffectif(mouvements);
     if (effectif < 0) return res.status(400).json({ message: 'Mouvement invalide: l\'effectif deviendrait négatif' });
 
-    const saved = await client
-      .from('cheptels')
-      .update({ mouvements, effectif_actuel: effectif, updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .maybeSingle();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
-    if (!saved.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
-
-    // A cheptel sale feeds the treasury (money IN); a purchase is money OUT.
-    // Best-effort: never fail the livestock movement if the treasury insert fails.
+    let finance = null;
     if (montant > 0 && (type === 'vente' || type === 'entree')) {
-      try {
-        const { quiNom, quiPrenom } = getUserName(req);
-        const isSale = type === 'vente';
-        const nomCheptel = current.data.nom || 'Cheptel';
-        const fin = await insertTresorerieCompat(client, {
-          company_id: companyId,
-          nature: isSale ? 'entree' : 'sortie',
-          source: isSale ? 'vente_cheptel' : 'achat_cheptel',
-          qui_nom: quiNom,
-          qui_prenom: quiPrenom,
-          categorie: 'cheptel',
-          type: nomCheptel,
-          montant,
-          date_mouvement: nouveauMvt.date,
-          commentaire: `${isSale ? 'Vente' : 'Achat'} cheptel - ${nomCheptel} (${quantite})`,
-          reference_type: 'Cheptel',
-          reference_id: req.params.id,
-          externe_cle: `cheptel:${req.params.id}:mvt:${nouveauMvt._id}`,
-        });
-        if (fin.error) console.warn('cheptel treasury insert failed:', fin.error.message);
-      } catch (e) {
-        console.warn('cheptel treasury insert exception:', e?.message || e);
-      }
+      const { quiNom, quiPrenom } = getUserName(req);
+      const isSale = type === 'vente';
+      const nomCheptel = current.data.nom || 'Cheptel';
+      finance = {
+        nature: isSale ? 'entree' : 'sortie',
+        source: isSale ? 'vente_cheptel' : 'achat_cheptel',
+        qui_nom: quiNom,
+        qui_prenom: quiPrenom,
+        categorie: 'cheptel',
+        type: nomCheptel,
+        montant,
+        date_mouvement: nouveauMvt.date,
+        commentaire: `${isSale ? 'Vente' : 'Achat'} cheptel - ${nomCheptel} (${quantite})`,
+        reference_type: 'Cheptel',
+        reference_id: req.params.id,
+        externe_cle: `cheptel:${req.params.id}:mvt:${nouveauMvt._id}`,
+      };
     }
 
+    const saved = await client.rpc('enregistrer_mouvement_cheptel_atomique', {
+      p_company_id: companyId,
+      p_cheptel_id: req.params.id,
+      p_mouvements_avant: current.data.mouvements,
+      p_effectif_avant: current.data.effectif_actuel,
+      p_mouvements_apres: mouvements,
+      p_effectif_apres: effectif,
+      p_finance: finance,
+    });
+    if (saved.error?.code === 'PGRST202') {
+      return res.status(503).json({ message: 'Le script SQL add_mouvements_atomiques.sql doit être exécuté avant de saisir un mouvement.' });
+    }
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.status(201).json(mapCheptelRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -328,7 +305,13 @@ router.delete('/:id/mouvements/:mvtId', requireAdmin, async (req, res) => {
     if (current.error) return res.status(400).json({ message: current.error.message });
     if (!current.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
 
-    const mouvements = readMouvements(current.data).filter((m) => String(m._id) !== String(req.params.mvtId));
+    const ancien = readMouvements(current.data);
+    const mouvement = ancien.find((m) => String(m._id) === String(req.params.mvtId));
+    if (!mouvement) return res.status(404).json({ message: 'Mouvement non trouvé' });
+    if (['vente', 'entree'].includes(mouvement.type) && Number(mouvement.montant) > 0) {
+      return res.status(409).json({ message: 'Ce mouvement est lié à la trésorerie et ne peut pas être supprimé directement.' });
+    }
+    const mouvements = ancien.filter((m) => String(m._id) !== String(req.params.mvtId));
     const effectif = recomputeEffectif(mouvements);
     if (effectif < 0) return res.status(400).json({ message: 'Suppression impossible: l\'effectif deviendrait négatif' });
 

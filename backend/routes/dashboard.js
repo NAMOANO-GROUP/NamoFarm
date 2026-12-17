@@ -6,6 +6,7 @@ const { withDefaultReferences } = require('../config/default_references');
 const { suiviParJour, tendancesRecentes } = require('../services/suivi_par_jour');
 const { effectifParJour } = require('../services/effectif_par_jour');
 const { ACTION_EFFECTIF } = require('../services/ventes_bandes');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -156,7 +157,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
     const batiment = req.query.batiment || '';
     const dateFilter = resolveDateRange(req.query);
 
-    const bandesRes = await api.from('bandes').select('*').eq('company_id', companyId);
+    const bandesRes = await lireToutesPages(() => api.from('bandes').select('*').eq('company_id', companyId));
     if (bandesRes.error) return res.status(500).json({ message: bandesRes.error.message });
     let bandes = (bandesRes.data || []).map(mapBande);
 
@@ -165,7 +166,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
 
     const bandeIds = new Set(bandes.map((b) => String(b._id)));
 
-    const cmdRes = await api.from('commandes').select('*').eq('company_id', companyId).gte('created_at', dateFilter.start.toISOString()).lte('created_at', dateFilter.end.toISOString());
+    const cmdRes = await lireToutesPages(() => api.from('commandes').select('*').eq('company_id', companyId).gte('created_at', dateFilter.start.toISOString()).lte('created_at', dateFilter.end.toISOString()));
     if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
 
     let commandes = cmdRes.data || [];
@@ -175,12 +176,12 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       commandes = commandes.filter((c) => bandeIds.has(String(c.bande_id || c.bande_snapshot?._id || '')));
     }
 
-    const tresoRes = await api
+    const tresoRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
       .select('*')
       .eq('company_id', companyId)
       .gte('date_mouvement', dateFilter.start.toISOString())
-      .lte('date_mouvement', dateFilter.end.toISOString());
+      .lte('date_mouvement', dateFilter.end.toISOString()));
     if (tresoRes.error) return res.status(500).json({ message: tresoRes.error.message });
 
     let depenses = (tresoRes.data || []).filter((m) => m.nature === 'sortie');
@@ -190,7 +191,8 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       depenses = depenses.filter((m) => bandeIds.has(String(m.reference_id || m.referenceId || '')));
     }
 
-    const chiffreAffairesTotal = commandes.reduce((sum, c) => sum + Number(c.montant_total || 0), 0);
+    const commandesPayees = commandes.filter((c) => readStatus(c) === 'payee');
+    const chiffreAffairesTotal = commandesPayees.reduce((sum, c) => sum + Number(c.montant_total || 0), 0);
     const depensesTotales = depenses.reduce((sum, d) => sum + Number(d.montant || 0), 0);
     const beneficeNet = chiffreAffairesTotal - depensesTotales;
     const marge = chiffreAffairesTotal > 0 ? (beneficeNet / chiffreAffairesTotal) * 100 : 0;
@@ -216,7 +218,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
     const commandesEnAttente = commandes.filter((c) => readStatus(c) === 'en_attente').length;
 
     const ventesMap = new Map();
-    for (const c of commandes) {
+    for (const c of commandesPayees) {
       const d = new Date(c.created_at);
       const key = `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
       ventesMap.set(key, (ventesMap.get(key) || 0) + Number(c.montant_total || 0));
@@ -274,20 +276,21 @@ router.get('/tendance-mensuelle', requireAnyPermission(['dashboard.sales', 'dash
     const start = new Date(Date.UTC(year, 0, 1));
     const end = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
 
-    const cmdRes = await api
+    const cmdRes = await lireToutesPages(() => api
       .from('commandes')
-      .select('montant_total,created_at')
+      .select('id,montant_total,created_at')
       .eq('company_id', companyId)
+      .eq('statut', 'payee')
       .gte('created_at', start.toISOString())
-      .lte('created_at', end.toISOString());
+      .lte('created_at', end.toISOString()));
     if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
 
-    const tresoRes = await api
+    const tresoRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
-      .select('montant,nature,date_mouvement')
+      .select('id,montant,nature,date_mouvement')
       .eq('company_id', companyId)
       .gte('date_mouvement', start.toISOString())
-      .lte('date_mouvement', end.toISOString());
+      .lte('date_mouvement', end.toISOString()));
     if (tresoRes.error) return res.status(500).json({ message: tresoRes.error.message });
 
     const ventes = new Array(12).fill(0);

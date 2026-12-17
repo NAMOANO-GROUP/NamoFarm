@@ -138,6 +138,12 @@ class Mouvement {
 
   bool get entree => nature == 'entree';
   bool get estDepense => source == 'depense';
+  bool get lieAOperation {
+    final ref = (raw['referenceType'] ?? '').toString().toLowerCase();
+    return const {'vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel'}
+            .contains(source.toLowerCase()) ||
+        const {'commande', 'stock', 'cheptel'}.contains(ref);
+  }
 
   /// Montant signé (+ entrée, − sortie).
   double get signe => entree ? montant : -montant;

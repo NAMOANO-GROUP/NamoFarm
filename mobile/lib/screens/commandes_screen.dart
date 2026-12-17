@@ -280,7 +280,7 @@ class _CommandesScreenState extends State<CommandesScreen> {
                                       OutlinedButton.icon(
                                         onPressed: () => _showEffacerHistoriqueCommandesDialog(),
                                         icon: const Icon(Icons.delete_sweep),
-                                        label: const Text('Effacer historique'),
+                                        label: const Text('Masquer historique'),
                                       ),
                                     ],
                                   ),
@@ -720,14 +720,14 @@ class _CommandesScreenState extends State<CommandesScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Effacer l\'historique des commandes ?'),
-        content: const Text('Cette action supprimera toutes les commandes payées de l\'historique.'),
+        title: const Text('Masquer l\'historique des commandes ?'),
+        content: const Text('Les commandes payées seront masquées de cette liste, mais conservées pour les calculs.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Effacer'),
+            child: const Text('Masquer'),
           ),
         ],
       ),
@@ -738,7 +738,7 @@ class _CommandesScreenState extends State<CommandesScreen> {
     final ok = await provider.effacerHistoriqueCommandes();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? 'Historique des commandes effacé' : 'Suppression impossible: ${provider.lastError ?? 'cause inconnue'}')),
+      SnackBar(content: Text(ok ? 'Historique des commandes masqué' : 'Masquage impossible: ${provider.lastError ?? 'cause inconnue'}')),
     );
   }
 

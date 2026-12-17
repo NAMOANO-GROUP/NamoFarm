@@ -24,82 +24,6 @@ const STOCK_COLUMN_ALIASES = {
   created_at: 'createdAt',
 };
 
-function toLegacyTresoreriePayload(payload) {
-  const mapped = { ...payload };
-  if (Object.prototype.hasOwnProperty.call(mapped, 'company_id')) {
-    mapped.companyId = mapped.company_id;
-    delete mapped.company_id;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'qui_nom')) {
-    mapped.quiNom = mapped.qui_nom;
-    delete mapped.qui_nom;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'qui_prenom')) {
-    mapped.quiPrenom = mapped.qui_prenom;
-    delete mapped.qui_prenom;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'date_mouvement')) {
-    mapped.date = mapped.date_mouvement;
-    delete mapped.date_mouvement;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'reference_type')) {
-    mapped.referenceType = mapped.reference_type;
-    delete mapped.reference_type;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'reference_id')) {
-    mapped.referenceId = mapped.reference_id;
-    delete mapped.reference_id;
-  }
-  if (Object.prototype.hasOwnProperty.call(mapped, 'externe_cle')) {
-    mapped.externeCle = mapped.externe_cle;
-    delete mapped.externe_cle;
-  }
-  return mapped;
-}
-
-function withCategoryHint(payload) {
-  const cloned = { ...payload };
-  const categoryHint = (cloned.categorie || '').toString().trim();
-  if (!categoryHint) return cloned;
-  const originalComment = (cloned.commentaire || '').toString().trim();
-  cloned.commentaire = `[Categorie: ${categoryHint}]${originalComment ? ` ${originalComment}` : ''}`;
-  return cloned;
-}
-
-async function insertTresorerieCompat(api, payload) {
-  let candidate = { ...payload };
-  let legacyAttempted = false;
-
-  for (let i = 0; i < 6; i += 1) {
-    const result = await api.from('tresorerie_mouvements').insert(candidate);
-    if (!result.error) return result;
-
-    const missingColumn = extractMissingColumn(result.error);
-    if (!missingColumn) return result;
-
-    if (!legacyAttempted && missingColumn.includes('_')) {
-      candidate = toLegacyTresoreriePayload(candidate);
-      legacyAttempted = true;
-      continue;
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(candidate, missingColumn)) {
-      return result;
-    }
-
-    if (missingColumn === 'categorie') {
-      candidate = withCategoryHint(candidate);
-    }
-
-    delete candidate[missingColumn];
-  }
-
-  return {
-    data: null,
-    error: { message: 'Insertion tresorerie impossible: schema incompatible apres tentatives de fallback' },
-  };
-}
-
 function getUserName(req) {
   const prenom = (req.user?.prenom || '').toString().trim();
   const nom = (req.user?.nom || '').toString().trim();
@@ -258,7 +182,7 @@ function mapStockRow(row) {
     dateCreationStock: row.date_creation_stock || row.dateCreationStock || null,
     notes: row.notes || '',
     enAlerte: quantiteActuelle <= seuilAlerte,
-    mouvements: readStockMouvements(row),
+    mouvements: readStockMouvements(row).filter((m) => m?.historiqueMasque !== true),
     createdAt: row.created_at || row.createdAt || null,
     updatedAt: row.updated_at || row.updatedAt || null,
   };
@@ -418,9 +342,9 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
     if (Number.isNaN(dateMouvement.getTime())) return res.status(400).json({ message: 'Date invalide' });
 
     const quantite = parseNumberInput(req.body.quantite);
-    if (Number.isNaN(quantite) || quantite < 0) return res.status(400).json({ message: 'Quantité invalide' });
+    if (!Number.isFinite(quantite) || quantite < 0) return res.status(400).json({ message: 'Quantité invalide' });
 
-    const mouvements = readStockMouvements(stockRes.data);
+    const mouvements = [...readStockMouvements(stockRes.data)];
     const type = req.body.type;
     if (!['entree', 'sortie', 'ajustement'].includes(type)) {
       return res.status(400).json({ message: 'Type de mouvement invalide' });
@@ -472,38 +396,44 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
       updates.prix_unitaire = coutUnitaire;
     }
 
-    const saved = await updateStockCompat(client, updates, companyId, req.params.id);
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const unitPrice = Number(updates.prix_unitaire ?? stockRes.data.prix_unitaire ?? 0);
+    const movementAmount = quantite * unitPrice;
 
-    const prevQty = Number(stockRes.data.quantite_actuelle ?? stockRes.data.quantiteActuelle ?? 0);
-    const nextQty = Number(saved.data.quantite_actuelle ?? saved.data.quantiteActuelle ?? prevQty);
-    const delta = nextQty - prevQty;
-    const unitPrice = Number(saved.data.prix_unitaire ?? saved.data.prixUnitaire ?? stockRes.data.prix_unitaire ?? 0);
-    const movementAmount = Math.abs(delta) * unitPrice;
-
-    // Only a stock ENTRY (purchase / approvisionnement) generates a treasury movement,
-    // recorded as a treasury OUT (money spent to buy the stock). Stock exits
-    // (consumption) and inventory adjustments do NOT create any treasury movement.
-    if (type === 'entree' && delta > 0 && movementAmount > 0) {
+    let finance = null;
+    if (type === 'entree' && movementAmount > 0) {
       const userName = getUserName(req);
-      const financeSave = await insertTresorerieCompat(client, {
-        company_id: companyId,
+      finance = {
         nature: 'sortie',
         source: 'stock_entree',
         qui_nom: userName.quiNom,
         qui_prenom: userName.quiPrenom,
-        categorie: saved.data.categorie || stockRes.data.categorie || 'stock',
-        type: saved.data.nom || stockRes.data.nom || 'Stock',
+        categorie: stockRes.data.categorie || 'stock',
+        type: stockRes.data.nom || 'Stock',
         montant: movementAmount,
-        date_mouvement: new Date().toISOString(),
-        commentaire: `Approvisionnement stock - ${saved.data.nom || stockRes.data.nom || 'Stock'}`,
+        date_mouvement: dateMouvement.toISOString(),
+        commentaire: `Approvisionnement stock - ${stockRes.data.nom || 'Stock'}`,
         reference_type: 'Stock',
         reference_id: req.params.id,
         externe_cle: `stock:${req.params.id}:mouvement:${mouvement._id}`,
-      });
-      if (financeSave.error) return res.status(400).json({ message: financeSave.error.message });
+      };
     }
 
+    const saved = await client.rpc('enregistrer_mouvement_stock_atomique', {
+      p_company_id: companyId,
+      p_stock_id: req.params.id,
+      p_mouvements_avant: stockRes.data.mouvements,
+      p_quantite_avant: stockRes.data.quantite_actuelle,
+      p_prix_avant: stockRes.data.prix_unitaire,
+      p_mouvements_apres: mouvements,
+      p_quantite_apres: quantiteActuelle,
+      p_prix_apres: unitPrice,
+      p_finance: finance,
+    });
+    if (saved.error?.code === 'PGRST202') {
+      return res.status(503).json({ message: 'Le script SQL add_mouvements_atomiques.sql doit être exécuté avant de saisir un mouvement.' });
+    }
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapStockRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -528,6 +458,10 @@ router.delete('/:id/mouvements/:mouvementId', requireAdmin, async (req, res) => 
     const mouvements = readStockMouvements(stockRes.data);
     const mouvement = mouvements.find((m) => String(m._id) === String(req.params.mouvementId));
     if (!mouvement) return res.status(404).json({ message: 'Mouvement non trouvé' });
+    if (mouvement.suiviId || mouvement.bandeId || mouvement.bande_id
+        || (mouvement.type === 'entree' && Number(mouvement.quantite) > 0 && Number(mouvement.coutUnitaire) > 0)) {
+      return res.status(409).json({ message: 'Ce mouvement est lié à une bande ou à la trésorerie et ne peut pas être supprimé directement.' });
+    }
 
     const mouvementsRestants = mouvements.filter((m) => String(m._id) !== String(req.params.mouvementId));
     const nouvelleQuantite = recalculerQuantite(mouvementsRestants);
@@ -553,33 +487,12 @@ router.delete('/:id/mouvements', requireAdmin, async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const stockRes = await client
-      .from('stocks')
-      .select('*')
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .maybeSingle();
-
-    if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
-    if (!stockRes.data) return res.status(404).json({ message: 'Stock non trouvé' });
-
-    const auteur = req.user?.email || req.user?.nomComplet || req.user?.nom || 'Utilisateur';
-    const snapshot = {
-      _id: crypto.randomUUID(),
-      date: new Date().toISOString(),
-      type: 'ajustement',
-      quantite: Number(stockRes.data.quantite_actuelle || 0),
-      utilisateur: auteur,
-      motif: 'Historique réinitialisé',
-      coutUnitaire: Number(stockRes.data.prix_unitaire || 0),
-    };
-
-    const saved = await updateStockCompat(client, {
-      mouvements: [snapshot],
-      updated_at: new Date().toISOString(),
-    }, companyId, req.params.id);
-
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await client.rpc('masquer_historique_stock', { p_company_id: companyId, p_stock_id: req.params.id });
+    if (saved.error?.code === 'PGRST202') {
+      return res.status(503).json({ message: 'Le script SQL add_masquage_historiques.sql doit être exécuté avant de masquer l’historique.' });
+    }
+    if (saved.error?.code === 'P0002') return res.status(404).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapStockRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -601,7 +514,9 @@ router.get('/:id/mouvements', requirePermission('stocks.read'), async (req, res)
     if (stockRes.error) return res.status(500).json({ message: stockRes.error.message });
     if (!stockRes.data) return res.status(404).json({ message: 'Stock non trouvé' });
 
-    const mouvements = readStockMouvements(stockRes.data).sort((a, b) => new Date(b.date) - new Date(a.date));
+    const mouvements = readStockMouvements(stockRes.data)
+      .filter((m) => m?.historiqueMasque !== true)
+      .sort((a, b) => new Date(b.date) - new Date(a.date));
 
     return res.json({
       stockId: stockRes.data.id,

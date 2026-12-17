@@ -65,6 +65,10 @@ Future<void> showMouvementDetail(BuildContext context, Mouvement m) {
             if (bande.isNotEmpty) ligne(Icons.layers_outlined, 'Bande', bande),
             if (m.qui.isNotEmpty) ligne(Icons.person_outline, m.entree ? 'Par' : 'Payé par', m.qui),
             if (m.commentaire.isNotEmpty) ligne(Icons.notes_outlined, 'Note', m.commentaire),
+            if (m.lieAOperation)
+              Text(m.source.toLowerCase() == 'vente'
+                  ? 'Pour corriger cette vente, ouvrez la commande correspondante.'
+                  : 'Cette opération liée ne peut pas être modifiée dans Finance.'),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -80,7 +84,7 @@ Future<void> showMouvementDetail(BuildContext context, Mouvement m) {
                     icon: const Icon(Icons.replay),
                     label: const Text('Refaire'),
                   ),
-                if (admin && m.id.isNotEmpty) ...[
+                if (admin && m.id.isNotEmpty && !m.lieAOperation) ...[
                   OutlinedButton.icon(
                     onPressed: () {
                       Navigator.pop(sheetContext);

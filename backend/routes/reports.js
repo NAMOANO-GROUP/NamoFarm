@@ -4,6 +4,7 @@ const ExcelJS = require('exceljs');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requireAnyPermission } = require('../middleware/auth');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -12,11 +13,13 @@ const REPORT_PERMS = ['reports.sales', 'reports.tech', 'reports.full'];
 // Select that tolerates a not-yet-created table (returns []), so the report never
 // breaks if the optional module migrations (couvees, sante...) haven't been run.
 async function safeSelect(api, table, columns, companyId) {
-  const res = await api.from(table).select(columns).eq('company_id', companyId);
+  const selection = columns.split(',').includes('id') ? columns : `id,${columns}`;
+  const res = await lireToutesPages(() => api.from(table).select(selection).eq('company_id', companyId));
   if (res.error) {
     const msg = (res.error.message || '').toString().toLowerCase();
-    const missing = msg.includes(table)
-      && (msg.includes('does not exist') || msg.includes('could not find') || msg.includes('schema cache') || msg.includes('relation'));
+    const optional = ['couvees', 'traitements_sanitaires'].includes(table);
+    const missing = optional && (res.error.code === '42P01' || res.error.code === 'PGRST205'
+      || (msg.includes(table) && /relation .*does not exist|could not find the table/.test(msg)));
     if (missing) return [];
     throw new Error(res.error.message);
   }
@@ -29,7 +32,7 @@ function isPaid(row) {
 
 async function computeReportData(api, companyId) {
   const [commandes, treso, bandes, couvees, traitements] = await Promise.all([
-    safeSelect(api, 'commandes', 'id,bande_id,statut,status,montant_total', companyId),
+    safeSelect(api, 'commandes', 'id,bande_id,statut,montant_total', companyId),
     safeSelect(api, 'tresorerie_mouvements', 'nature,montant,reference_type,reference_id', companyId),
     safeSelect(api, 'bandes', 'id,nom,statut,type_volaille,nombre_initial,nombre_actuel,mortalite_totale', companyId),
     safeSelect(api, 'couvees', 'nb_oeufs_incubes,nb_oeufs_fertiles,nb_eclos', companyId),
@@ -37,7 +40,7 @@ async function computeReportData(api, companyId) {
   ]);
 
   // Finances
-  const ca = commandes.reduce((s, c) => s + Number(c.montant_total || 0), 0);
+  const ca = commandes.filter(isPaid).reduce((s, c) => s + Number(c.montant_total || 0), 0);
   const dep = (treso || []).filter((m) => m.nature === 'sortie').reduce((s, d) => s + Number(d.montant || 0), 0);
   const entrees = (treso || []).filter((m) => m.nature === 'entree').reduce((s, d) => s + Number(d.montant || 0), 0);
   const benef = ca - dep;
