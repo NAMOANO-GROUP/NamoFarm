@@ -73,9 +73,10 @@ class _FakeBandes extends BandesProvider {
 }
 
 class _FakeSante extends SanteProvider {
-  _FakeSante({this.protos = const [], this.traits = const []});
+  _FakeSante({this.protos = const [], this.traits = const [], this.erreur});
   List<ProtocoleVaccinal> protos;
   final List<TraitementSanitaire> traits;
+  final String? erreur;
   final List<Map<String, dynamic>> crees = [];
   final List<Map<String, dynamic>> traitementsCrees = [];
   @override
@@ -84,6 +85,8 @@ class _FakeSante extends SanteProvider {
   List<TraitementSanitaire> get traitements => traits;
   @override
   bool get isLoading => false;
+  @override
+  String? get lastError => erreur;
   @override
   Future<void> charger() async {}
   @override
@@ -153,6 +156,20 @@ void main() {
       expect(delaiAttente(_traitement('t', 0, 0)), isNull);
       expect(delaisEnCours([_traitement('a', -1, 3), _traitement('b', -1, 10), _traitement('c', -20, 3)]).map((x) => x.traitement.id),
           ['b', 'a']);
+    });
+
+    test('avertissement de vente : délai actif, expiré, futur et données inconnues', () {
+      final now = DateTime(2026, 6, 10, 12);
+      Map<String, dynamic> traitement(String date, Object delai) => {
+        'produit': 'Produit', 'dateTraitement': date, 'delaiAttenteJours': delai,
+      };
+      String? avertissement(List<Map<String, dynamic>> rows) =>
+          messageAvertissementSanitaire({'bandeConnue': true, 'traitements': rows}, now: now);
+      expect(avertissement([traitement('2026-06-08T12:00:00', 7)]), contains('15/06/2026'));
+      expect(avertissement([traitement('2026-06-01T12:00:00', 7)]), isNull);
+      expect(avertissement([traitement('2026-06-12T12:00:00', 7)]), isNull);
+      expect(avertissement([traitement('2026-06-08T12:00:00', -1)]), contains('invalide'));
+      expect(messageAvertissementSanitaire({'bandeConnue': false}), contains('Aucune bande'));
     });
 
     test('appliquer un protocole : étapes à venir seulement, sans doublon', () {
@@ -241,6 +258,29 @@ void main() {
       expect(sante.traitementsCrees.single['delaiAttenteJours'], 5);
       expect(sante.traitementsCrees.single['bandeId'], 'b1');
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Une erreur de chargement sanitaire est visible', (tester) async {
+      _telephone(tester);
+      await tester.pumpWidget(_app(_FakeBandes([]), _FakeSante(erreur: 'Connexion interrompue')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Connexion interrompue'), findsOneWidget);
+      expect(find.text('Réessayer'), findsOneWidget);
+    });
+
+    testWidgets('Le délai de traitement invalide ne peut pas être enregistré', (tester) async {
+      _telephone(tester);
+      final sante = _FakeSante();
+      await tester.pumpWidget(_app(_FakeBandes([_bande()]), sante));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Nouveau traitement'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Produit'), 'Traitement');
+      await tester.enterText(find.widgetWithText(TextField, 'Délai d’attente avant vente'), '-2');
+      await tester.tap(find.text('Enregistrer'));
+      await tester.pumpAndSettle();
+      expect(sante.traitementsCrees, isEmpty);
+      expect(find.text('Indiquez un délai entier positif ou nul.'), findsOneWidget);
     });
   });
 }

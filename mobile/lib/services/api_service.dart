@@ -353,6 +353,9 @@ class ApiService {
   static Future<List<dynamic>> getCommandes() async =>
       List<dynamic>.from(_ensureSuccess(await _get('/commandes')) ?? []);
 
+  static Future<Map<String, dynamic>> getAvertissementSanitaireCommande(String id) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _get('/commandes/$id/avertissement-sanitaire')));
+
   static Future<Map<String, dynamic>> creerCommande(Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/commandes', body: data), accepted: const [201]));
 

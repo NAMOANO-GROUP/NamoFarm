@@ -94,8 +94,10 @@ app.use('/stocks', require('../routes/stocks'));
 app.use('/cheptel', require('../routes/cheptel'));
 app.use('/commandes', require('../routes/commandes'));
 app.use('/clients', require('../routes/clients'));
+app.use('/fournisseurs', require('../routes/fournisseurs'));
 app.use('/crm', require('../routes/crm'));
 app.use('/bandes', require('../routes/bandes'));
+app.use('/sante', require('../routes/sante'));
 app.use('/dashboard', require('../routes/dashboard'));
 app.use('/reports', require('../routes/reports'));
 let server;
@@ -569,4 +571,50 @@ test('les clients et alertes de stock ne sont pas tronqués par la limite serveu
   assert.equal((await res.json()).length, 3);
   res = await request('/stocks/alertes');
   assert.equal((await res.json()).length, 3);
+});
+
+test('fournisseurs, traitements, tâches CRM et bandes restent complets malgré une limite serveur', async () => {
+  tables.clients = ['c1', 'c2', 'c3'].map((id) => ({ id, company_id: 'company', nom: id, statut: 'fournisseur' }));
+  tables.traitements_sanitaires = ['t1', 't2', 't3'].map((id) => ({ id, company_id: 'company', date_traitement: '2020-01-01', produit: id, delai_attente_jours: 0 }));
+  tables.crm_taches = ['t1', 't2', 't3'].map((id) => ({ id, company_id: 'company', client_id: 'c3', titre: id }));
+  tables.bandes = ['b1', 'b2', 'b3'].map((id) => ({ id, company_id: 'company', statut: 'fermee', est_archive: false, date_fermeture: '2020-01-01' }));
+  for (const path of ['/fournisseurs', '/fournisseurs/recherche?q=c3', '/sante/traitements', '/crm/taches', '/bandes/historique']) {
+    const res = await request(path);
+    assert.equal(res.status, 200, path);
+    const data = await res.json();
+    assert.equal(data.length, path.includes('recherche') ? 1 : 3, path);
+    if (path === '/crm/taches') assert.equal(data[0].clientId.nom, 'c3');
+  }
+  tableErrors.traitements_sanitaires = { message: 'Could not find the table traitements_sanitaires in the schema cache' };
+  assert.equal((await request('/sante/traitements')).status, 503);
+});
+
+test('délai sanitaire invalide refusé et vérification limitée à la bande de commande', async () => {
+  for (const value of [-1, 'incorrect', '', null, 1.5, 2147483648]) {
+    assert.equal((await request('/sante/traitements', 'POST', { produit: 'A', delaiAttenteJours: value })).status, 400);
+    assert.equal((await request('/sante/traitements/t1', 'PUT', { delaiAttenteJours: value })).status, 400);
+  }
+  tables.traitements_sanitaires = [
+    { id: 't1', company_id: 'company', bande_id: 'b1', date_traitement: '2026-01-01', delai_attente_jours: 7, produit: 'A' },
+    { id: 't2', company_id: 'company', bande_id: 'b2', date_traitement: '2026-01-01', delai_attente_jours: 7, produit: 'B' },
+    { id: 't3', company_id: 'company', bande_id: null, date_traitement: '2026-01-01', delai_attente_jours: 7, produit: 'C' },
+  ];
+  let res = await request('/commandes/o1/avertissement-sanitaire');
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).traitements.map((t) => t.produit), ['A', 'C']);
+  tables.commandes[0].bande_id = null;
+  res = await request('/commandes/o1/avertissement-sanitaire');
+  assert.equal((await res.json()).bandeConnue, false);
+  tables.commandes[0].bande_id = 'b1';
+  tableErrors.traitements_sanitaires = { message: 'Erreur de lecture' };
+  assert.equal((await request('/commandes/o1/avertissement-sanitaire')).status, 503);
+});
+
+test('interaction CRM : erreur ou migration absente ne sont pas présentées comme un succès', async () => {
+  rpcError = { code: 'PGRST202', message: 'fonction absente' };
+  const res = await request('/crm/clients/c1/interactions', 'POST', { type: 'appel', contenu: 'Appel' });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).message, /add_sante_crm_fiabilite/);
+  assert.equal(calls[0].name, 'enregistrer_interaction_crm_atomique');
+  assert.equal(calls[0].args.p_client_id, 'c1');
 });

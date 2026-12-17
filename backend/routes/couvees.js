@@ -181,9 +181,10 @@ router.put('/:id', requirePermission('reproduction.update'), async (req, res) =>
       if (!actuel.data) return res.status(404).json({ message: 'Couvée non trouvée' });
       avant = actuel.data;
       const incubes = updates.nb_oeufs_incubes ?? avant.nb_oeufs_incubes;
+      const fertiles = 'nb_oeufs_fertiles' in updates ? updates.nb_oeufs_fertiles : avant.nb_oeufs_fertiles;
       const eclos = 'nb_eclos' in updates ? updates.nb_eclos : avant.nb_eclos;
       const viables = 'nb_poussins_viables' in updates ? updates.nb_poussins_viables : avant.nb_poussins_viables;
-      if (('nb_oeufs_fertiles' in updates && updates.nb_oeufs_fertiles != null && updates.nb_oeufs_fertiles > incubes)
+      if ((fertiles != null && fertiles > incubes)
           || (eclos != null && (!Number.isInteger(eclos) || eclos < 0 || eclos > incubes))
           || (viables != null && (!Number.isInteger(viables) || viables < 0 || eclos == null || viables > eclos))) {
         return res.status(400).json({ message: 'Les œufs fertiles et éclos ne peuvent pas dépasser les incubés ; les viables ne peuvent pas dépasser les éclos.' });

@@ -131,6 +131,24 @@ test('les pesées et le climat protègent le suivi existant contre les modificat
   assert.equal(conflict.status, 409);
 });
 
+test('événement sanitaire : instantané conservé et conflit signalé', async () => {
+  bande.evenements_sante = [{ _id: 'ancien', champHistorique: 'conservé' }];
+  const envoyer = () => fetch(`${url}/sante`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'vaccination', description: 'Vaccin' }),
+  });
+  assert.equal((await envoyer()).status, 201);
+  assert.equal(rpcCalls[0].name, 'ajouter_evenement_sante_atomique');
+  assert.deepEqual(rpcCalls[0].args.p_evenements_avant, bande.evenements_sante);
+  assert.equal(rpcCalls[0].args.p_evenements_apres[0].champHistorique, 'conservé');
+  rpcError = { code: '40001', message: 'Bande modifiée' };
+  assert.equal((await envoyer()).status, 409);
+  rpcError = { code: 'PGRST202', message: 'Migration absente' };
+  const res = await envoyer();
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).message, /add_sante_crm_fiabilite/);
+});
+
 test('la suppression du poids conserve les autres données de la saisie', async () => {
   bande.suivi_journalier[0].poidsMotenG = 500;
   const res = await fetch(`${url}/poids/s1`, { method: 'DELETE' });

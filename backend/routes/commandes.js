@@ -565,6 +565,31 @@ router.post('/', requirePermission('commandes.create'), async (req, res) => {
   }
 });
 
+router.get('/:id/avertissement-sanitaire', requirePermission('commandes.status.pay'), async (req, res) => {
+  try {
+    const api = getAdminClient();
+    const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+    const commande = await getCommandeCompat(api, companyId, req.params.id);
+    if (commande.error) return res.status(500).json({ message: commande.error.message });
+    if (!commande.data) return res.status(404).json({ message: 'Commande non trouvée' });
+    const bandeId = ventesBandes.bandeIdDe(commande.data);
+    if (!bandeId) return res.json({ bandeConnue: false, traitements: [] });
+    const result = await lireToutesPages(() => api.from('traitements_sanitaires')
+      .select('id,bande_id,date_traitement,delai_attente_jours,produit')
+      .eq('company_id', companyId));
+    if (result.error) return res.status(503).json({ message: `Vérification sanitaire impossible : ${result.error.message}` });
+    return res.json({
+      bandeConnue: true,
+      traitements: result.data.filter((t) => !t.bande_id || String(t.bande_id) === bandeId).map((t) => ({
+        _id: t.id, bandeId: t.bande_id, dateTraitement: t.date_traitement,
+        delaiAttenteJours: t.delai_attente_jours, produit: t.produit,
+      })),
+    });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
 router.put('/:id/statut', requireAnyPermission(['commandes.status.prepare', 'commandes.status.pay', 'commandes.status.cancel']), async (req, res) => {
   try {
     const apiClient = getAdminClient();

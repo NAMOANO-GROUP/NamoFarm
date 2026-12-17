@@ -2,6 +2,7 @@ const express = require('express');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission } = require('../middleware/auth');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -13,6 +14,19 @@ function isMissingTableError(error, table) {
 
 function toArray(value) {
   return Array.isArray(value) ? value : [];
+}
+
+function lireDelai(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value.trim()))) return null;
+  const delai = Number(value);
+  return Number.isInteger(delai) && delai >= 0 && delai <= 2147483647 ? delai : null;
+}
+
+function dateFinValide(date, delai) {
+  const fin = new Date(date);
+  if (!Number.isFinite(fin.getTime())) return false;
+  fin.setDate(fin.getDate() + delai);
+  return Number.isFinite(fin.getTime());
 }
 
 function getActorLabel(req) {
@@ -50,17 +64,15 @@ router.get('/protocoles', requirePermission('sante.read'), async (req, res) => {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
-    const result = await client
+    const result = await lireToutesPages(() => client
       .from('protocoles_vaccinaux')
       .select('*')
-      .eq('company_id', companyId)
-      .order('type_volaille', { ascending: true })
-      .order('nom', { ascending: true });
+      .eq('company_id', companyId));
     if (result.error) {
-      if (isMissingTableError(result.error, 'protocoles_vaccinaux')) return res.json([]);
+      if (isMissingTableError(result.error, 'protocoles_vaccinaux')) return res.status(503).json({ message: 'Exécutez add_sante_tables.sql dans Supabase.' });
       return res.status(500).json({ message: result.error.message });
     }
-    return res.json((result.data || []).map(mapProtocole));
+    return res.json(result.data.sort((a, b) => String(a.type_volaille || '').localeCompare(String(b.type_volaille || ''), 'fr') || String(a.nom || '').localeCompare(String(b.nom || ''), 'fr')).map(mapProtocole));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -180,21 +192,20 @@ router.get('/traitements', requirePermission('sante.read'), async (req, res) => 
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
-    let query = client
+    const bandeId = (req.query.bandeId || '').toString().trim();
+    const result = await lireToutesPages(() => {
+      let query = client
       .from('traitements_sanitaires')
       .select('*')
-      .eq('company_id', companyId)
-      .order('date_traitement', { ascending: false });
-
-    const bandeId = (req.query.bandeId || '').toString().trim();
-    if (bandeId) query = query.eq('bande_id', bandeId);
-
-    const result = await query;
+      .eq('company_id', companyId);
+      if (bandeId) query = query.eq('bande_id', bandeId);
+      return query;
+    });
     if (result.error) {
-      if (isMissingTableError(result.error, 'traitements_sanitaires')) return res.json([]);
+      if (isMissingTableError(result.error, 'traitements_sanitaires')) return res.status(503).json({ message: 'Exécutez add_sante_tables.sql dans Supabase.' });
       return res.status(500).json({ message: result.error.message });
     }
-    return res.json((result.data || []).map(mapTraitement));
+    return res.json(result.data.sort((a, b) => new Date(b.date_traitement) - new Date(a.date_traitement)).map(mapTraitement));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -206,6 +217,8 @@ router.post('/traitements', requirePermission('sante.write'), async (req, res) =
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
     const produit = (req.body.produit || '').toString().trim();
     if (!produit) return res.status(400).json({ message: 'Le produit est obligatoire' });
+    const delai = req.body.delaiAttenteJours === undefined ? 0 : lireDelai(req.body.delaiAttenteJours);
+    if (delai === null || !dateFinValide(req.body.dateTraitement || new Date(), delai)) return res.status(400).json({ message: "Le délai d'attente ou la date du traitement est invalide." });
 
     const payload = {
       company_id: companyId,
@@ -216,7 +229,7 @@ router.post('/traitements', requirePermission('sante.write'), async (req, res) =
       dose: (req.body.dose || '').toString(),
       voie: (req.body.voie || '').toString(),
       motif: (req.body.motif || '').toString(),
-      delai_attente_jours: Number(req.body.delaiAttenteJours || 0),
+      delai_attente_jours: delai,
       utilisateur: getActorLabel(req),
       notes: (req.body.notes || '').toString(),
       updated_at: new Date().toISOString(),
@@ -247,18 +260,33 @@ router.put('/traitements/:id', requirePermission('sante.write'), async (req, res
     if (req.body.dose !== undefined) updates.dose = (req.body.dose || '').toString();
     if (req.body.voie !== undefined) updates.voie = (req.body.voie || '').toString();
     if (req.body.motif !== undefined) updates.motif = (req.body.motif || '').toString();
-    if (req.body.delaiAttenteJours !== undefined) updates.delai_attente_jours = Number(req.body.delaiAttenteJours || 0);
+    if (req.body.delaiAttenteJours !== undefined) {
+      const delai = lireDelai(req.body.delaiAttenteJours);
+      if (delai === null) return res.status(400).json({ message: "Le délai d'attente doit être un nombre entier positif ou nul." });
+      updates.delai_attente_jours = delai;
+    }
     if (req.body.notes !== undefined) updates.notes = (req.body.notes || '').toString();
 
-    const saved = await client
+    let actuel = null;
+    if (updates.date_traitement !== undefined || updates.delai_attente_jours !== undefined) {
+      const result = await client.from('traitements_sanitaires').select('*').eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+      if (result.error) return res.status(500).json({ message: result.error.message });
+      if (!result.data) return res.status(404).json({ message: 'Traitement non trouvé' });
+      actuel = result.data;
+      if (!dateFinValide(updates.date_traitement ?? actuel.date_traitement, updates.delai_attente_jours ?? actuel.delai_attente_jours)) {
+        return res.status(400).json({ message: "Le délai d'attente ou la date du traitement est invalide." });
+      }
+    }
+
+    let query = client
       .from('traitements_sanitaires')
       .update(updates)
       .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .maybeSingle();
+      .eq('id', req.params.id);
+    if (actuel) query = query.eq('date_traitement', actuel.date_traitement).eq('delai_attente_jours', actuel.delai_attente_jours);
+    const saved = await query.select('*').maybeSingle();
     if (saved.error) return res.status(400).json({ message: saved.error.message });
-    if (!saved.data) return res.status(404).json({ message: 'Traitement non trouvé' });
+    if (!saved.data) return res.status(actuel ? 409 : 404).json({ message: actuel ? 'Le traitement a changé. Actualisez puis réessayez.' : 'Traitement non trouvé' });
     return res.json(mapTraitement(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

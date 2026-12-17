@@ -16,6 +16,7 @@ import '../widgets/status_pill.dart';
 import '../widgets/number_field.dart';
 import '../widgets/async_button.dart';
 import '../utils/number_input.dart';
+import '../utils/prophylaxie.dart';
 
 /// « 6 × 3 000 FCFA = 18 000 FCFA » sous les champs : une inversion quantité / prix se voit tout de suite.
 class TotalCommandeApercu extends StatelessWidget {
@@ -63,6 +64,29 @@ class _CommandesScreenState extends State<CommandesScreen> {
   bool _creatingOrder = false;
   bool _creatingClient = false;
   bool _showHistoriqueCommandes = false;
+
+  Future<bool> _confirmerVenteSanitaire(Commande commande) async {
+    String? message;
+    try {
+      final result = await ApiService.getAvertissementSanitaireCommande(commande.id!);
+      message = messageAvertissementSanitaire(result);
+    } catch (e) {
+      message = 'La vérification sanitaire a échoué : ${e.toString().replaceFirst('Exception: ', '')}\n\nVérifiez le registre et la notice du produit avant de poursuivre.';
+    }
+    if (!mounted) return false;
+    if (message == null) return true;
+    return await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Vérification sanitaire'),
+        content: SingleChildScrollView(child: Text(message!)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirmer malgré tout')),
+        ],
+      ),
+    ) ?? false;
+  }
 
   static const List<Map<String, String>> _statusOptions = [
     {'value': '', 'label': 'Toutes'},
@@ -450,6 +474,8 @@ class _CommandesScreenState extends State<CommandesScreen> {
                   PopupMenuButton<String>(
                     onSelected: (statut) async {
                       final bandes = context.read<BandesProvider>();
+                      if (statut == 'payee' && !await _confirmerVenteSanitaire(commande)) return;
+                      if (!mounted) return;
                       final ok = await provider.mettreAJourStatut(commande.id!, statut);
                       // Une commande payée liée à une bande retire les animaux vendus de son effectif.
                       final sortie = ok && statut == 'payee' && (commande.bandeId ?? '').isNotEmpty;

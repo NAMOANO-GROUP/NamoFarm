@@ -399,23 +399,23 @@ router.get('/clients/:clientId/interactions', requirePermission('crm.read'), asy
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const interactionsRes = await api
+    const interactionsRes = await lireToutesPages(() => api
       .from('crm_interactions')
       .select('*')
       .eq('company_id', companyId)
-      .eq('client_id', req.params.clientId)
-      .order('date_interaction', { ascending: false });
+      .eq('client_id', req.params.clientId));
 
     if (interactionsRes.error) return res.status(500).json({ message: interactionsRes.error.message });
 
     const commandeIds = [...new Set((interactionsRes.data || []).map((i) => i.commande_id).filter(Boolean))];
     let commandeMap = new Map();
     if (commandeIds.length) {
-      const cmd = await api.from('commandes').select('id,montant_total,statut').eq('company_id', companyId).in('id', commandeIds);
-      if (!cmd.error) commandeMap = new Map((cmd.data || []).map((c) => [c.id, c]));
+      const cmd = await lireToutesPages(() => api.from('commandes').select('id,montant_total,statut').eq('company_id', companyId));
+      if (cmd.error) return res.status(500).json({ message: cmd.error.message });
+      commandeMap = new Map(cmd.data.map((c) => [c.id, c]));
     }
 
-    return res.json((interactionsRes.data || []).map((i) => mapInteraction(i, commandeMap.get(i.commande_id))));
+    return res.json(interactionsRes.data.sort((a, b) => new Date(b.date_interaction) - new Date(a.date_interaction)).map((i) => mapInteraction(i, commandeMap.get(i.commande_id))));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -439,15 +439,11 @@ router.post('/clients/:clientId/interactions', requirePermission('crm.interactio
       updated_at: new Date().toISOString(),
     };
 
-    const saved = await api.from('crm_interactions').insert(payload).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
-
-    const touchClient = await api
-      .from('clients')
-      .update({ dernier_contact_le: saved.data.date_interaction, updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', req.params.clientId);
-    if (touchClient.error) return res.status(400).json({ message: touchClient.error.message });
+    const saved = await api.rpc('enregistrer_interaction_crm_atomique', {
+      p_company_id: companyId, p_client_id: req.params.clientId, p_interaction: payload,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_sante_crm_fiabilite.sql dans Supabase.' });
+    if (saved.error) return res.status(saved.error.code === 'P0002' ? 404 : 400).json({ message: saved.error.message });
 
     return res.status(201).json(mapInteraction(saved.data));
   } catch (err) {
@@ -460,7 +456,7 @@ router.get('/taches', requirePermission('crm.tache.read'), async (req, res) => {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const tachesRes = await api.from('crm_taches').select('*').eq('company_id', companyId).order('date_echeance', { ascending: true });
+    const tachesRes = await lireToutesPages(() => api.from('crm_taches').select('*').eq('company_id', companyId));
     if (tachesRes.error) return res.status(500).json({ message: tachesRes.error.message });
 
     const clientIds = [...new Set((tachesRes.data || []).map((t) => t.client_id).filter(Boolean))];
@@ -468,17 +464,19 @@ router.get('/taches', requirePermission('crm.tache.read'), async (req, res) => {
 
     let clientMap = new Map();
     if (clientIds.length) {
-      const clients = await api.from('clients').select('id,nom,prenom,telephone,statut').eq('company_id', companyId).in('id', clientIds);
-      if (!clients.error) clientMap = new Map((clients.data || []).map((c) => [c.id, c]));
+      const clients = await lireToutesPages(() => api.from('clients').select('id,nom,prenom,telephone,statut').eq('company_id', companyId));
+      if (clients.error) return res.status(500).json({ message: clients.error.message });
+      clientMap = new Map(clients.data.map((c) => [c.id, c]));
     }
 
     let commandeMap = new Map();
     if (commandeIds.length) {
-      const commandes = await api.from('commandes').select('id,montant_total,statut').eq('company_id', companyId).in('id', commandeIds);
-      if (!commandes.error) commandeMap = new Map((commandes.data || []).map((c) => [c.id, c]));
+      const commandes = await lireToutesPages(() => api.from('commandes').select('id,montant_total,statut').eq('company_id', companyId));
+      if (commandes.error) return res.status(500).json({ message: commandes.error.message });
+      commandeMap = new Map(commandes.data.map((c) => [c.id, c]));
     }
 
-    return res.json((tachesRes.data || []).map((t) => mapTache(t, clientMap.get(t.client_id), commandeMap.get(t.commande_id))));
+    return res.json(tachesRes.data.sort((a, b) => (a.date_echeance == null) - (b.date_echeance == null) || new Date(a.date_echeance) - new Date(b.date_echeance)).map((t) => mapTache(t, clientMap.get(t.client_id), commandeMap.get(t.commande_id))));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -572,25 +570,25 @@ router.get('/taches/historique/export.csv', requirePermission('crm.tache.read'),
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const tachesRes = await api
+    const tachesRes = await lireToutesPages(() => api
       .from('crm_taches')
       .select('*')
       .eq('company_id', companyId)
-      .in('statut', ['terminee', 'annulee'])
-      .order('updated_at', { ascending: false });
+      .in('statut', ['terminee', 'annulee']));
     if (tachesRes.error) return res.status(500).json({ message: tachesRes.error.message });
 
     const clientIds = [...new Set((tachesRes.data || []).map((t) => t.client_id).filter(Boolean))];
     let clientMap = new Map();
     if (clientIds.length) {
-      const clients = await api.from('clients').select('id,nom,prenom').eq('company_id', companyId).in('id', clientIds);
-      if (!clients.error) clientMap = new Map((clients.data || []).map((c) => [c.id, c]));
+      const clients = await lireToutesPages(() => api.from('clients').select('id,nom,prenom').eq('company_id', companyId));
+      if (clients.error) return res.status(500).json({ message: clients.error.message });
+      clientMap = new Map(clients.data.map((c) => [c.id, c]));
     }
 
     const header = [
       'id', 'titre', 'description', 'type', 'priorite', 'statut', 'date_echeance', 'client', 'assigne_a', 'updated_at',
     ];
-    const rows = (tachesRes.data || []).map((t) => {
+    const rows = tachesRes.data.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).map((t) => {
       const cl = t.client_id ? clientMap.get(t.client_id) : null;
       const clientNom = cl ? `${cl.prenom || ''} ${cl.nom || ''}`.trim() : '';
       return [

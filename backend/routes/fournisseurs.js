@@ -2,6 +2,7 @@ const express = require('express');
 const { getAdminClient, logAudit } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAnyPermission } = require('../middleware/auth');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -205,16 +206,15 @@ router.get('/', requirePermission('clients.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const { data, error } = await client
+    const { data, error } = await lireToutesPages(() => client
       .from('clients')
       .select('*')
-      .eq('company_id', companyId)
-      .order('nom', { ascending: true });
+      .eq('company_id', companyId));
 
     if (error) return res.status(500).json({ message: error.message });
 
     const q = str(req.query.q).toLowerCase();
-    let rows = (data || []).filter((row) => isFournisseurRow(row));
+    let rows = (data || []).filter((row) => isFournisseurRow(row)).sort((a, b) => str(a.nom).localeCompare(str(b.nom), 'fr'));
     if (q) {
       rows = rows.filter((row) => {
         const fields = [
@@ -248,17 +248,17 @@ router.get('/recherche', requirePermission('clients.read'), async (req, res) => 
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const { data, error } = await client
+    const { data, error } = await lireToutesPages(() => client
       .from('clients')
       .select('*')
-      .eq('company_id', companyId)
-      .order('nom', { ascending: true });
+      .eq('company_id', companyId));
 
     if (error) return res.status(500).json({ message: error.message });
 
     const q = str(req.query.q).toLowerCase();
     const rows = (data || [])
       .filter((row) => isFournisseurRow(row))
+      .sort((a, b) => str(a.nom).localeCompare(str(b.nom), 'fr'))
       .filter((row) => {
         const fields = [
           row.nom,

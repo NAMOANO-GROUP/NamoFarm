@@ -7,6 +7,7 @@ const { getCompanyIdForUser } = require('../services/company_scope');
 const { requireRole, requirePermission, hasPermission } = require('../middleware/auth');
 const { identifiantSuivi, revisionSuivi, permissionsSaisie, corrigerSaisie, effectifsApres, trouverMouvementAliment } = require('../services/suivi_saisies');
 const { isMissingColumnError } = require('../services/task_utils');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -274,9 +275,9 @@ router.get('/actives', requirePermission('bandes.read'), async (req, res) => {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'ouverte').eq('est_archive', false).order('date_ouverture', { ascending: false });
+    const result = await lireToutesPages(() => api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'ouverte').eq('est_archive', false));
     if (result.error) return erreurLectureBandes(res, result.error);
-    return res.json((result.data || []).map(mapBandeRow));
+    return res.json(result.data.sort((a, b) => new Date(b.date_ouverture) - new Date(a.date_ouverture)).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -286,9 +287,9 @@ router.get('/historique', requirePermission('bandes.read'), async (req, res) => 
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'fermee').eq('est_archive', false).order('date_fermeture', { ascending: false });
+    const result = await lireToutesPages(() => api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'fermee').eq('est_archive', false));
     if (result.error) return erreurLectureBandes(res, result.error);
-    return res.json((result.data || []).map(mapBandeRow));
+    return res.json(result.data.sort((a, b) => new Date(b.date_fermeture) - new Date(a.date_fermeture)).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -298,13 +299,12 @@ router.get('/historique/export.csv', requirePermission('bandes.read'), async (re
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api
+    const result = await lireToutesPages(() => api
       .from('bandes')
       .select('*')
       .eq('company_id', companyId)
       .eq('statut', 'fermee')
-      .eq('est_archive', false)
-      .order('date_fermeture', { ascending: false });
+      .eq('est_archive', false));
 
     if (result.error) return erreurLectureBandes(res, result.error);
 
@@ -322,7 +322,7 @@ router.get('/historique/export.csv', requirePermission('bandes.read'), async (re
       'updated_at',
     ];
 
-    const rows = (result.data || []).map((row) => {
+    const rows = result.data.sort((a, b) => new Date(b.date_fermeture) - new Date(a.date_fermeture)).map((row) => {
       const bande = mapBandeRow(row);
       return [
         bande._id,
@@ -352,9 +352,9 @@ router.get('/archives', requirePermission('bandes.read'), async (req, res) => {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('est_archive', true).order('date_fermeture', { ascending: false });
+    const result = await lireToutesPages(() => api.from('bandes').select('*').eq('company_id', companyId).eq('est_archive', true));
     if (result.error) return erreurLectureBandes(res, result.error);
-    return res.json((result.data || []).map(mapBandeRow));
+    return res.json(result.data.sort((a, b) => new Date(b.date_fermeture) - new Date(a.date_fermeture)).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -364,7 +364,7 @@ router.get('/performances/batiment', requirePermission('bandes.read'), async (re
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId);
+    const result = await lireToutesPages(() => api.from('bandes').select('*').eq('company_id', companyId));
     if (result.error) return res.status(500).json({ message: result.error.message });
 
     const byBatiment = new Map();
@@ -1155,7 +1155,7 @@ router.post('/:id/sante', requirePermission('bandes.sante.create'), async (req, 
     if (!bandeRow) return undefined;
     const bande = mapBandeRow(bandeRow);
 
-    const sante = [...bande.evenementsSante, {
+    const sante = [...toArray(bandeRow.evenements_sante), {
       _id: crypto.randomUUID(),
       date: isoOrNow(req.body.date),
       type: req.body.type,
@@ -1166,8 +1166,12 @@ router.post('/:id/sante', requirePermission('bandes.sante.create'), async (req, 
       cout: Number(req.body.cout || 0),
     }];
 
-    const saved = await api.from('bandes').update({ evenements_sante: sante, updated_at: new Date().toISOString() }).eq('company_id', companyId).eq('id', bande._id).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await api.rpc('ajouter_evenement_sante_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_evenements_avant: bandeRow.evenements_sante, p_evenements_apres: sante,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_sante_crm_fiabilite.sql dans Supabase.' });
+    if (saved.error) return res.status(saved.error.code === '40001' ? 409 : 500).json({ message: saved.error.message });
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

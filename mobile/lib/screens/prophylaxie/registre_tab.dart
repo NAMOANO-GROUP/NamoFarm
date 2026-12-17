@@ -184,7 +184,7 @@ Future<void> showTraitementForm(BuildContext context, {TraitementSanitaire? trai
     builder: (_) => StatefulBuilder(
       builder: (dialogContext, setDialog) {
         final j = int.tryParse(delai.text.trim()) ?? 0;
-        final fin = DateTime(date.year, date.month, date.day + j);
+        final fin = j > 0 && j <= 1000000 ? DateTime(date.year, date.month, date.day + j) : null;
         return AlertDialog(
           title: Text(edition ? 'Modifier le traitement' : 'Nouveau traitement'),
           content: SizedBox(
@@ -260,7 +260,7 @@ Future<void> showTraitementForm(BuildContext context, {TraitementSanitaire? trai
                     decoration: InputDecoration(
                       labelText: 'Délai d’attente avant vente',
                       suffixText: 'jours',
-                      helperText: j > 0 ? 'Vente possible à partir du ${formatDateFr(fin)}' : 'Voir la notice du produit',
+                      helperText: fin != null ? 'Vente possible à partir du ${formatDateFr(fin)}' : 'Voir la notice du produit',
                     ),
                   ),
                 ],
@@ -273,6 +273,12 @@ Future<void> showTraitementForm(BuildContext context, {TraitementSanitaire? trai
               onPressed: () {
                 if (produit.text.trim().isEmpty) {
                   prophylaxieSnack(context, 'Indiquez le produit.');
+                  return;
+                }
+                final valeurDelai = delai.text.trim();
+                if (valeurDelai.isNotEmpty &&
+                    (!RegExp(r'^\d+$').hasMatch(valeurDelai) || int.tryParse(valeurDelai) == null || int.parse(valeurDelai) > 2147483647)) {
+                  prophylaxieSnack(context, 'Indiquez un délai entier positif ou nul.');
                   return;
                 }
                 Navigator.pop(dialogContext, true);

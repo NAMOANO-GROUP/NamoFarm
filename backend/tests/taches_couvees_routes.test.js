@@ -113,6 +113,11 @@ test('couvée : refuse les valeurs incohérentes et conserve les données mesur�
   assert.equal(res.status, 400);
   res = await request('/couvees/c1', 'PUT', { nbOeufsFertiles: 11 });
   assert.equal(res.status, 400);
+  rows.couvees[0].nb_eclos = null;
+  rows.couvees[0].nb_poussins_viables = null;
+  res = await request('/couvees/c1', 'PUT', { nbOeufsIncubes: 6 });
+  assert.equal(res.status, 400);
+  assert.equal(rows.couvees[0].nb_oeufs_incubes, 10);
   res = await request('/couvees/c1', 'PUT', { nbEclos: 'incorrect' });
   assert.equal(res.status, 400);
   res = await request('/couvees/c1', 'PUT', { nbOeufsIncubes: 12, nbEclos: null, nbPoussinsViables: null });

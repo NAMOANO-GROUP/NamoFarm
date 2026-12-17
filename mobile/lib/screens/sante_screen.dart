@@ -40,6 +40,7 @@ class _SanteScreenState extends State<SanteScreen> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     final protocoles = _tabs.index == 1;
     final compact = MediaQuery.sizeOf(context).width < 600;
+    final sante = context.watch<SanteProvider>();
     return Scaffold(
       appBar: AppBar(
         leading: const BrandLogo(),
@@ -64,9 +65,20 @@ class _SanteScreenState extends State<SanteScreen> with SingleTickerProviderStat
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabs,
-        children: const [AFaireTab(), ProtocolesTab(), RegistreTab()],
+      body: Column(
+        children: [
+          if (sante.lastError != null)
+            MaterialBanner(
+              content: Text('Impossible d’actualiser les données sanitaires : ${sante.lastError}. Les informations affichées peuvent être incomplètes ou anciennes.'),
+              actions: [TextButton(onPressed: sante.charger, child: const Text('Réessayer'))],
+            ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabs,
+              children: const [AFaireTab(), ProtocolesTab(), RegistreTab()],
+            ),
+          ),
+        ],
       ),
     );
   }

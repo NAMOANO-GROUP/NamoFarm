@@ -99,6 +99,12 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
 9. `scripts/sql/add_commandes_concurrentes.sql` pour les modifications concurrentes des commandes.
 10. `scripts/sql/add_taches_crm_atomiques.sql` pour les tâches CRM dans les alertes.
 11. `scripts/sql/add_mouvements_stock_planifies.sql` pour les mouvements de stock futurs.
+12. `scripts/sql/add_sante_crm_fiabilite.sql` pour les événements sanitaires concurrents et les interactions CRM.
+
+Lors du paiement d'une commande, l'application mobile vérifie les traitements de la bande et demande confirmation
+si un délai d'attente est en cours, si la bande est inconnue ou si la vérification échoue. La confirmation ne
+remplace pas la vérification de la notice et ne constitue pas un blocage côté serveur : les anciennes applications,
+les appels directs à l'API et les autres parcours de vente ne présentent pas nécessairement cet avertissement.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
 explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le

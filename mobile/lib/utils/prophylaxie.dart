@@ -82,6 +82,40 @@ List<DelaiAttente> delaisEnCours(List<TraitementSanitaire> traitements, {DateTim
   return out;
 }
 
+String? messageAvertissementSanitaire(Map<String, dynamic> resultat, {DateTime? now}) {
+  if (resultat['bandeConnue'] != true) {
+    return 'Aucune bande n’est associée : le délai sanitaire ne peut pas être vérifié. Vérifiez l’origine des animaux avant de poursuivre.';
+  }
+  final rows = resultat['traitements'];
+  if (rows is! List) throw const FormatException('Réponse sanitaire invalide');
+  final traitements = <TraitementSanitaire>[];
+  var donneesInvalides = false;
+  for (final row in rows) {
+    if (row is! Map) {
+      donneesInvalides = true;
+      continue;
+    }
+    final delai = int.tryParse('${row['delaiAttenteJours']}');
+    final date = DateTime.tryParse('${row['dateTraitement']}');
+    if (delai == null || delai < 0 || date == null) {
+      donneesInvalides = true;
+      continue;
+    }
+    traitements.add(TraitementSanitaire.fromJson(Map<String, dynamic>.from(row)));
+  }
+  final aujourdHui = _jour(now ?? DateTime.now());
+  final delais = delaisEnCours(traitements, now: aujourdHui)
+      .where((d) => !_jour(d.traitement.dateTraitement!.toLocal()).isAfter(aujourdHui))
+      .toList();
+  if (delais.isEmpty && !donneesInvalides) return null;
+  return [
+    if (delais.isNotEmpty)
+      'Délai sanitaire en cours :\n${delais.map((d) => '• ${d.traitement.produit} : ne pas vendre avant le ${formatDateFr(d.fin)}').join('\n')}',
+    if (donneesInvalides) 'Certains traitements ont une date ou un délai invalide.',
+    'Vérifiez le registre et la notice du produit avant de poursuivre.',
+  ].join('\n\n');
+}
+
 /// Résumé de l'écran Prophylaxie.
 class ResumeProphylaxie {
   final int enRetard;
