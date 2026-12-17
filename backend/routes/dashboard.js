@@ -7,6 +7,7 @@ const { suiviParJour, tendancesRecentes } = require('../services/suivi_par_jour'
 const { effectifParJour } = require('../services/effectif_par_jour');
 const { ACTION_EFFECTIF } = require('../services/ventes_bandes');
 const { lireToutesPages } = require('../services/pagination');
+const { chargerVentesDatees } = require('../services/dates_ventes');
 
 const router = express.Router();
 
@@ -191,8 +192,14 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       depenses = depenses.filter((m) => bandeIds.has(String(m.reference_id || m.referenceId || '')));
     }
 
-    const commandesPayees = commandes.filter((c) => readStatus(c) === 'payee');
-    const chiffreAffairesTotal = commandesPayees.reduce((sum, c) => sum + Number(c.montant_total || 0), 0);
+    let ventesDatees = (await chargerVentesDatees(api, companyId))
+      .filter((v) => v.date >= dateFilter.start && v.date <= dateFilter.end);
+    if (bandeId) {
+      ventesDatees = ventesDatees.filter(({ commande: c }) => String(c.bande_id || c.bande_snapshot?._id || '') === String(bandeId));
+    } else if (batiment) {
+      ventesDatees = ventesDatees.filter(({ commande: c }) => bandeIds.has(String(c.bande_id || c.bande_snapshot?._id || '')));
+    }
+    const chiffreAffairesTotal = ventesDatees.reduce((sum, v) => sum + Number(v.commande.montant_total || 0), 0);
     const depensesTotales = depenses.reduce((sum, d) => sum + Number(d.montant || 0), 0);
     const beneficeNet = chiffreAffairesTotal - depensesTotales;
     const marge = chiffreAffairesTotal > 0 ? (beneficeNet / chiffreAffairesTotal) * 100 : 0;
@@ -218,8 +225,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
     const commandesEnAttente = commandes.filter((c) => readStatus(c) === 'en_attente').length;
 
     const ventesMap = new Map();
-    for (const c of commandesPayees) {
-      const d = new Date(c.created_at);
+    for (const { commande: c, date: d } of ventesDatees) {
       const key = `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
       ventesMap.set(key, (ventesMap.get(key) || 0) + Number(c.montant_total || 0));
     }
@@ -239,7 +245,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       return { _id: { y, m, d }, total };
     }).sort((a, b) => (a._id.y - b._id.y) || (a._id.m - b._id.m) || (a._id.d - b._id.d)).slice(-60);
 
-    const stocksRes = await api.from('stocks').select('quantite_actuelle,seuil_alerte').eq('company_id', companyId);
+    const stocksRes = await api.from('stocks').select('quantite_actuelle,seuil_alerte').eq('company_id', companyId).eq('est_archive', false);
     if (stocksRes.error) return res.status(500).json({ message: stocksRes.error.message });
     const stockBas = (stocksRes.data || []).filter((s) => Number(s.quantite_actuelle || 0) <= Number(s.seuil_alerte || 0)).length;
 
@@ -250,6 +256,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       dateDebut: dateFilter.start.toISOString(),
       dateFin: dateFilter.end.toISOString(),
       chiffreAffairesTotal,
+      ventesDatesEstimees: ventesDatees.filter((v) => v.estimee).length,
       depensesTotales,
       beneficeNet,
       marge,
@@ -276,14 +283,8 @@ router.get('/tendance-mensuelle', requireAnyPermission(['dashboard.sales', 'dash
     const start = new Date(Date.UTC(year, 0, 1));
     const end = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
 
-    const cmdRes = await lireToutesPages(() => api
-      .from('commandes')
-      .select('id,montant_total,created_at')
-      .eq('company_id', companyId)
-      .eq('statut', 'payee')
-      .gte('created_at', start.toISOString())
-      .lte('created_at', end.toISOString()));
-    if (cmdRes.error) return res.status(500).json({ message: cmdRes.error.message });
+    const ventesDatees = (await chargerVentesDatees(api, companyId))
+      .filter((v) => v.date >= start && v.date <= end);
 
     const tresoRes = await lireToutesPages(() => api
       .from('tresorerie_mouvements')
@@ -294,9 +295,11 @@ router.get('/tendance-mensuelle', requireAnyPermission(['dashboard.sales', 'dash
     if (tresoRes.error) return res.status(500).json({ message: tresoRes.error.message });
 
     const ventes = new Array(12).fill(0);
-    for (const c of cmdRes.data || []) {
-      const m = new Date(c.created_at).getUTCMonth();
-      ventes[m] += Number(c.montant_total || 0);
+    const estimations = new Array(12).fill(0);
+    for (const v of ventesDatees) {
+      const m = v.date.getUTCMonth();
+      ventes[m] += Number(v.commande.montant_total || 0);
+      if (v.estimee) estimations[m] += 1;
     }
     const depenses = new Array(12).fill(0);
     for (const d of tresoRes.data || []) {
@@ -307,7 +310,8 @@ router.get('/tendance-mensuelle', requireAnyPermission(['dashboard.sales', 'dash
 
     return res.json({
       year,
-      ventes: ventes.map((total, i) => ({ mois: i + 1, total: Number(total.toFixed(2)) })),
+      ventesDatesEstimees: estimations.reduce((total, count) => total + count, 0),
+      ventes: ventes.map((total, i) => ({ mois: i + 1, total: Number(total.toFixed(2)), datesEstimees: estimations[i] })),
       depenses: depenses.map((total, i) => ({ mois: i + 1, total: Number(total.toFixed(2)) })),
     });
   } catch (err) {

@@ -63,6 +63,17 @@ supabase.getAdminClient = () => ({
       tables.stocks[0].mouvements = tables.stocks[0].mouvements.map((m) => ({ ...m, historiqueMasque: true }));
       return { data: structuredClone(tables.stocks[0]), error: null };
     }
+    if (name === 'rattraper_effectif_commande_atomique') {
+      const commande = tables.commandes.find((c) => c.id === args.p_commande_id);
+      if (commande.historique_actions.some((h) => h.action === 'effectif_bande_deduit')) {
+        return { data: { statut: 'deja_traitee' }, error: null };
+      }
+      const bande = tables.bandes.find((b) => b.id === args.p_bande_id);
+      if (bande.nombre_actuel < args.p_quantite) return { data: { statut: 'insuffisant', bande: bande.nom }, error: null };
+      bande.nombre_actuel -= args.p_quantite;
+      commande.historique_actions.push({ action: 'effectif_bande_deduit', quantite: args.p_quantite });
+      return { data: { statut: 'traitee' }, error: null };
+    }
     throw new Error(`RPC inattendue : ${name}`);
   },
 });
@@ -87,7 +98,7 @@ test.before(async () => {
 test.after(() => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve())));
 test.beforeEach(() => {
   tables = {
-    stocks: [{ id: 's1', company_id: 'company', nom: 'Aliment', categorie: 'stock', quantite_actuelle: 10, prix_unitaire: 2, mouvements: [{ type: 'creation', quantite: 10, date: '2020-01-01' }] }],
+    stocks: [{ id: 's1', company_id: 'company', nom: 'Aliment', categorie: 'stock', est_archive: false, quantite_actuelle: 10, prix_unitaire: 2, mouvements: [{ type: 'creation', quantite: 10, date: '2020-01-01' }] }],
     cheptels: [{ id: 'c1', company_id: 'company', nom: 'Cheptel', effectif_actuel: 10, mouvements: [{ type: 'ajustement', quantite: 10, date: '2020-01-01' }] }],
     bandes: [{ id: 'b1', company_id: 'company', nom: 'Bande', nombre_actuel: 10 }],
     commandes: [{ id: 'o1', company_id: 'company', statut: 'en_attente', bande_id: 'b1', produits: [{ quantite: 2, prixUnitaire: 10 }], montant_total: 20, livraisons: [{ fraisLivraison: 5 }], historique_actions: [], vente_comptabilisee: false }],
@@ -293,4 +304,88 @@ test('une erreur de lecture du stock ne devient pas un coût nul', async () => {
   const res = await request('/finance/analytique');
   assert.equal(res.status, 500);
   assert.match((await res.json()).message, /lecture stock impossible/);
+});
+
+test('archiver et rétablir un stock conserve ses mouvements et le masque des listes actives', async () => {
+  let res = await request('/stocks/s1/archiver', 'POST');
+  assert.equal(res.status, 200);
+  assert.equal(tables.stocks[0].mouvements.length, 1);
+  assert.equal((await (await request('/stocks')).json()).length, 0);
+  assert.equal((await (await request('/stocks/archives')).json()).length, 1);
+  assert.equal((await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 1, date: '2025-01-01' })).status, 409);
+  res = await request('/stocks/s1/retablir', 'POST');
+  assert.equal(res.status, 200);
+  assert.equal((await (await request('/stocks')).json()).length, 1);
+  assert.equal(tables.stocks[0].quantite_actuelle, 10);
+  await request('/stocks/s1', 'DELETE');
+  assert.equal(tables.stocks[0].est_archive, true);
+  assert.equal(tables.stocks[0].mouvements.length, 1);
+});
+
+test('sans pesée, le poids objectif ne crée pas un faux coût au kg', async () => {
+  tables.bandes[0] = {
+    id: 'b1', company_id: 'company', nombre_initial: 10, nombre_actuel: 10,
+    mortalite_totale: 0, objectif_poids_g: 2000, suivi_journalier: [],
+    cout_fixe_par_sujet: 100,
+  };
+  const res = await request('/finance/analytique');
+  assert.equal(res.status, 200);
+  const b = (await res.json()).bandes[0];
+  assert.equal(b.poidsMoyenKg, null);
+  assert.equal(b.coutParKg, null);
+  assert.equal(b.coutParSujet, 100);
+});
+
+test('les ventes suivent la date de paiement fiable et signalent les dates estimées', async () => {
+  tables.bandes = [
+    { id: 'b1', company_id: 'company', nom: 'B1', batiment: 'A' },
+    { id: 'b2', company_id: 'company', nom: 'B2', batiment: 'B' },
+  ];
+  tables.commandes = [
+    { id: 'o1', company_id: 'company', statut: 'payee', bande_id: 'b1', montant_total: 100, created_at: '2025-01-10T12:00:00.000Z' },
+    { id: 'o2', company_id: 'company', statut: 'payee', bande_id: 'b1', montant_total: 50, created_at: '2025-02-12T12:00:00.000Z' },
+    { id: 'o3', company_id: 'company', statut: 'payee', bande_id: 'b2', montant_total: 60, created_at: '2025-02-02T12:00:00.000Z' },
+    { id: 'o4', company_id: 'company', statut: 'payee', bande_id: 'b2', montant_total: 40, created_at: '2024-12-10T12:00:00.000Z' },
+  ];
+  tables.tresorerie_mouvements = [
+    { id: 't1', company_id: 'company', source: 'vente', nature: 'entree', reference_type: 'Commande', reference_id: 'o1', externe_cle: 'commande:o1:payee', date_mouvement: '2025-02-05T12:00:00.000Z' },
+    { id: 't2', company_id: 'company', source: 'vente', nature: 'entree', reference_type: 'Commande', reference_id: 'o3', date_mouvement: '2025-03-05T12:00:00.000Z' },
+    { id: 't3', company_id: 'company', source: 'vente', nature: 'entree', reference_type: 'Commande', reference_id: 'o3', date_mouvement: '2025-03-06T12:00:00.000Z' },
+    { id: 't4', company_id: 'company', source: 'vente', nature: 'entree', reference_type: 'Commande', reference_id: 'o4', date_mouvement: '2025-02-25T12:00:00.000Z' },
+  ];
+  const january = await (await request('/dashboard/global?year=2025&month=1')).json();
+  assert.equal(january.chiffreAffairesTotal, 0);
+  assert.equal(january.nbCommandes, 1);
+  const february = await (await request('/dashboard/global?year=2025&month=2')).json();
+  assert.equal(february.chiffreAffairesTotal, 250);
+  assert.equal(february.ventesDatesEstimees, 2);
+  assert.equal(february.nbCommandes, 2);
+  const filtered = await (await request('/dashboard/global?year=2025&month=2&batiment=A')).json();
+  assert.equal(filtered.chiffreAffairesTotal, 150);
+  assert.equal(filtered.ventesDatesEstimees, 1);
+  const bande = await (await request('/dashboard/global?year=2025&month=2&bandeId=b2')).json();
+  assert.equal(bande.chiffreAffairesTotal, 100);
+  assert.equal(bande.ventesDatesEstimees, 1);
+  const trend = await (await request('/dashboard/tendance-mensuelle?year=2025')).json();
+  assert.equal(trend.ventes[0].total, 0);
+  assert.equal(trend.ventes[1].total, 250);
+  assert.equal(trend.ventes[1].datesEstimees, 2);
+  assert.equal(trend.ventes[2].total, 0);
+  const previous = await (await request('/dashboard/tendance-mensuelle?year=2024')).json();
+  assert.equal(previous.ventes[11].total, 0);
+});
+
+test('rattrapage transactionnel : relance sans double retrait et effectif insuffisant signalé', async () => {
+  tables.commandes[0].statut = 'payee';
+  let res = await request('/commandes/rattrapage-effectifs-bandes', 'POST');
+  assert.deepEqual(await res.json(), { commandes: 1, sujets: 2, ignorees: [] });
+  assert.equal(tables.bandes[0].nombre_actuel, 8);
+  res = await request('/commandes/rattrapage-effectifs-bandes', 'POST');
+  assert.deepEqual(await res.json(), { commandes: 0, sujets: 0, ignorees: [] });
+  assert.equal(tables.bandes[0].nombre_actuel, 8);
+  tables.commandes[0].historique_actions = [];
+  tables.commandes[0].produits[0].quantite = 20;
+  res = await request('/commandes/rattrapage-effectifs-bandes', 'POST');
+  assert.equal((await res.json()).ignorees.length, 1);
+  assert.equal(tables.bandes[0].nombre_actuel, 8);
 });

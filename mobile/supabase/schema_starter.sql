@@ -72,6 +72,7 @@ create table if not exists public.stocks (
   date_creation_stock timestamptz,
   notes text not null default '',
   mouvements jsonb not null default '[]'::jsonb,
+  est_archive boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

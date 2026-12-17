@@ -115,7 +115,7 @@ router.get('/automatiques', requirePermission('alertes.read'), async (req, res) 
     const maintenant = new Date();
     const alertes = [];
 
-    const stocksRes = await api.from('stocks').select('id,nom,categorie,quantite_actuelle,seuil_alerte,unite').eq('company_id', companyId);
+    const stocksRes = await api.from('stocks').select('id,nom,categorie,quantite_actuelle,seuil_alerte,unite').eq('company_id', companyId).eq('est_archive', false);
     if (stocksRes.error) return res.status(500).json({ message: stocksRes.error.message });
 
     for (const s of stocksRes.data || []) {

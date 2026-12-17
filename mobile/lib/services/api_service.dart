@@ -224,9 +224,16 @@ class ApiService {
   static Future<Map<String, dynamic>> modifierStock(String stockId, Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _put('/stocks/$stockId', body: data)));
 
-    static Future<void> supprimerStock(String stockId) async {
-        _ensureSuccess(await _delete('/stocks/$stockId'));
-    }
+  static Future<List<dynamic>> getStocksArchives() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/stocks/archives')));
+
+  static Future<void> archiverStock(String stockId) async {
+    _ensureSuccess(await _post('/stocks/$stockId/archiver'));
+  }
+
+  static Future<void> retablirStock(String stockId) async {
+    _ensureSuccess(await _post('/stocks/$stockId/retablir'));
+  }
 
   static Future<Map<String, dynamic>> ajouterMouvement(String stockId, Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/stocks/$stockId/mouvement', body: data)));

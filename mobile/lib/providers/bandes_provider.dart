@@ -37,17 +37,12 @@ class BandesProvider with ChangeNotifier {
   Future<({int sujets, int ignorees})> rattraperVentesUneFois() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(_cleRattrapage) == true) return (sujets: 0, ignorees: 0);
-    try {
-      final r = await ApiService.rattraperEffectifsBandes();
-      await prefs.setBool(_cleRattrapage, true);
-      final sujets = (r['sujets'] as num?)?.toInt() ?? 0;
-      final ignorees = (r['ignorees'] as List? ?? const []).length;
-      if (sujets > 0) await chargerBandesActives();
-      return (sujets: sujets, ignorees: ignorees);
-    } catch (e) {
-      debugPrint('Rattrapage des ventes impossible : $e');
-      return (sujets: 0, ignorees: 0);
-    }
+    final r = await ApiService.rattraperEffectifsBandes();
+    await prefs.setBool(_cleRattrapage, true);
+    final sujets = (r['sujets'] as num?)?.toInt() ?? 0;
+    final ignorees = (r['ignorees'] as List? ?? const []).length;
+    if (sujets > 0) await chargerBandesActives();
+    return (sujets: sujets, ignorees: ignorees);
   }
 
   Future<void> chargerHistorique() async {

@@ -114,8 +114,8 @@ class _Source extends TdbSource {
     // Période actuelle (la plus récente) : 1 200 000 de ventes ; précédente : 1 000 000.
     final recent = demandes.length.isOdd;
     return recent
-        ? const ChiffresPeriode(ventes: 1200000, depenses: 800000)
-        : const ChiffresPeriode(ventes: 1000000, depenses: 1000000);
+        ? const ChiffresPeriode(ventes: 1200000, depenses: 800000, ventesDatesEstimees: 1)
+        : const ChiffresPeriode(ventes: 1000000, depenses: 1000000, ventesDatesEstimees: 0);
   }
 
   @override
@@ -297,6 +297,7 @@ void main() {
       expect(find.text('350k FCFA'), findsOneWidget);
       expect(find.text('▲ 20 %'), findsOneWidget, reason: 'ventes 1,2 M vs 1 M');
       expect(find.text('▼ 20 %'), findsOneWidget, reason: 'dépenses en baisse : bonne nouvelle');
+      expect(find.textContaining('dates de vente sont estimées'), findsOneWidget);
       expect(source.demandes, hasLength(2));
 
       await tester.tap(find.byTooltip('Période'));

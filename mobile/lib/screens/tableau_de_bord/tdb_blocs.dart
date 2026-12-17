@@ -282,6 +282,17 @@ class IndicateursBloc extends StatelessWidget {
           )
         else if (argent.isNotEmpty)
           _Grille(argent),
+        if (a != null && (a.ventesDatesEstimees == null || a.ventesDatesEstimees! > 0 ||
+            (p != null && (p.ventesDatesEstimees == null || p.ventesDatesEstimees! > 0))))
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(
+              a.ventesDatesEstimees == null || (p != null && p.ventesDatesEstimees == null)
+                  ? 'Dates de paiement non vérifiées : mettez le serveur à jour.'
+                  : 'Certaines dates de vente sont estimées à partir de la création des commandes.',
+              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
         const SizedBox(height: 8),
         _Grille(elevageTuiles),
         const SizedBox(height: 8),
@@ -651,6 +662,16 @@ class TendanceBloc extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     SizedBox(height: 190, child: _Barres(m)),
+                    if (m.any((x) => x.datesEstimees == null || x.datesEstimees! > 0))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          m.any((x) => x.datesEstimees == null)
+                              ? 'Dates de paiement non vérifiées pour certains mois.'
+                              : 'Certaines dates de vente sont estimées à partir de la création des commandes.',
+                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                        ),
+                      ),
                     Wrap(
                       children: [
                         TextButton(onPressed: () => _detail(context, true), child: const Text('Détail des ventes')),

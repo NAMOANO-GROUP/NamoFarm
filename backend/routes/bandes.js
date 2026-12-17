@@ -110,47 +110,6 @@ function toArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
-async function updateStockCompat(api, companyId, stockId, updateObj) {
-  let candidate = { ...updateObj };
-  let lastMissingColumn = '';
-
-  for (let i = 0; i < 12; i += 1) {
-    const result = await api
-      .from('stocks')
-      .update(candidate)
-      .eq('company_id', companyId)
-      .eq('id', stockId)
-      .select('*')
-      .maybeSingle();
-    if (!result.error) return result;
-
-    const missingColumn = extractMissingColumn(result.error);
-    if (!missingColumn) return result;
-    lastMissingColumn = missingColumn;
-
-    if (
-      missingColumn === 'mouvements'
-      && Object.prototype.hasOwnProperty.call(candidate, 'mouvements')
-      && !Object.prototype.hasOwnProperty.call(candidate, 'mouvement')
-    ) {
-      candidate.mouvement = candidate.mouvements;
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(candidate, missingColumn)) {
-      return result;
-    }
-
-    delete candidate[missingColumn];
-  }
-
-  return {
-    data: null,
-    error: {
-      message: `Mise a jour stock impossible: schema incompatible apres fallback (derniere colonne: ${lastMissingColumn || 'inconnue'})`,
-    },
-  };
-}
-
 function getUserLabel(req) {
   const prenom = (req.user?.prenom || '').toString().trim();
   const nom = (req.user?.nom || '').toString().trim();
@@ -658,6 +617,7 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
     const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', alimentationStockId).maybeSingle();
     if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
     if (!stockRes.data) return res.status(404).json({ message: 'Type d\'alimentation non trouvé en stock' });
+    if (stockRes.data.est_archive) return res.status(409).json({ message: 'Le stock alimentaire sélectionné est archivé.' });
     if (stockRes.data.categorie !== 'aliment') return res.status(400).json({ message: 'Le stock sélectionné pour l\'alimentation doit être de catégorie aliment' });
     if (Number(stockRes.data.quantite_actuelle || 0) < alimentationKg) return res.status(400).json({ message: 'Stock insuffisant pour l\'alimentation sélectionnée' });
 
@@ -740,12 +700,13 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
     const newStockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', alimentationStockId).maybeSingle();
     if (newStockRes.error) return res.status(400).json({ message: newStockRes.error.message });
     if (!newStockRes.data) return res.status(404).json({ message: 'Le nouveau stock alimentaire est introuvable' });
+    if (newStockRes.data.est_archive) return res.status(409).json({ message: 'Le stock sélectionné est archivé.' });
     if (newStockRes.data.categorie !== 'aliment') {
       return res.status(400).json({ message: 'Le stock sélectionné doit être de catégorie aliment' });
     }
 
     const bande = mapBandeRow(bandeRow);
-    const oldMovements = toArray(oldStockRes.data.mouvements);
+    const oldMovements = toArray(oldStockRes.data.mouvements).map((m) => ({ ...m }));
     const suiviDate = new Date(suivi.date).getTime();
     const candidates = oldMovements
       .map((movement, index) => ({ movement, index }))
@@ -765,19 +726,7 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
     suivi.alimentationStockId = alimentationStockId;
     suivi.alimentationType = (newStockRes.data.nom || '').toString();
 
-    if (oldStockId === alimentationStockId) {
-      suivis[suiviIndex] = suivi;
-      const saved = await api.from('bandes')
-        .update({ suivi_journalier: suivis, updated_at: new Date().toISOString() })
-        .eq('company_id', companyId)
-        .eq('id', bande._id)
-        .select('*')
-        .single();
-      if (saved.error) return res.status(400).json({ message: saved.error.message });
-      return res.json(mapBandeRow(saved.data));
-    }
-
-    const targetMovements = toArray(newStockRes.data.mouvements);
+    const targetMovements = toArray(newStockRes.data.mouvements).map((m) => ({ ...m }));
     const movedStockEntry = {
       ...candidates[0].movement,
       suiviId: req.params.suiviId,
@@ -786,53 +735,29 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
       motif: `Consommation alimentation - suivi bande ${bande.nom}`,
       coutUnitaire: Number(newStockRes.data.prix_unitaire || 0),
     };
-    oldMovements.splice(candidates[0].index, 1);
-    targetMovements.push(movedStockEntry);
-
-    if (Number(newStockRes.data.quantite_actuelle || 0) < alimentationKg) {
+    if (oldStockId !== alimentationStockId && Number(newStockRes.data.quantite_actuelle || 0) < alimentationKg) {
       return res.status(400).json({ message: 'Stock insuffisant pour corriger ce relevé' });
     }
-
     const oldQuantity = Number(oldStockRes.data.quantite_actuelle || 0);
     const targetQuantity = Number(newStockRes.data.quantite_actuelle || 0);
-    const oldSaved = await updateStockCompat(api, companyId, oldStockId, {
-      quantite_actuelle: oldQuantity + alimentationKg,
-      mouvements: oldMovements,
-      updated_at: new Date().toISOString(),
-    });
-    if (oldSaved.error) return res.status(400).json({ message: oldSaved.error.message });
-
-    const targetSaved = await updateStockCompat(api, companyId, alimentationStockId, {
-      quantite_actuelle: targetQuantity - alimentationKg,
-      mouvements: targetMovements,
-      updated_at: new Date().toISOString(),
-    });
-    if (targetSaved.error) {
-      await updateStockCompat(api, companyId, oldStockId, {
-        quantite_actuelle: oldQuantity,
-        mouvements: toArray(oldStockRes.data.mouvements),
-      });
-      return res.status(400).json({ message: targetSaved.error.message });
+    if (oldStockId !== alimentationStockId) {
+      oldMovements.splice(candidates[0].index, 1);
+      targetMovements.push(movedStockEntry);
     }
-
     suivis[suiviIndex] = suivi;
-    const saved = await api.from('bandes')
-      .update({ suivi_journalier: suivis, updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', bande._id)
-      .select('*')
-      .single();
-    if (saved.error) {
-      await updateStockCompat(api, companyId, oldStockId, {
-        quantite_actuelle: oldQuantity,
-        mouvements: toArray(oldStockRes.data.mouvements),
-      });
-      await updateStockCompat(api, companyId, alimentationStockId, {
-        quantite_actuelle: targetQuantity,
-        mouvements: toArray(newStockRes.data.mouvements),
-      });
-      return res.status(400).json({ message: saved.error.message });
-    }
+    const saved = await api.rpc('corriger_alimentation_bande_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_suivi_avant: bandeRow.suivi_journalier, p_suivi_apres: suivis,
+      p_ancien_id: oldStockId, p_ancien_quantite_avant: oldStockRes.data.quantite_actuelle,
+      p_ancien_mouvements_avant: oldStockRes.data.mouvements,
+      p_ancien_quantite_apres: oldQuantity + alimentationKg, p_ancien_mouvements_apres: oldMovements,
+      p_nouveau_id: alimentationStockId, p_nouveau_quantite_avant: newStockRes.data.quantite_actuelle,
+      p_nouveau_mouvements_avant: newStockRes.data.mouvements, p_nouveau_prix_avant: newStockRes.data.prix_unitaire ?? null,
+      p_nouveau_quantite_apres: targetQuantity - alimentationKg, p_nouveau_mouvements_apres: targetMovements,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL add_archivage_stocks_et_correction_aliment.sql dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -1303,6 +1228,7 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
       const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', consommationStockId).maybeSingle();
       if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
       if (!stockRes.data) return res.status(404).json({ message: 'Consommable prophylaxie non trouvé en stock' });
+      if (stockRes.data.est_archive) return res.status(409).json({ message: 'Le stock de prophylaxie sélectionné est archivé.' });
       if (['aliment', 'materiel'].includes(stockRes.data.categorie)) {
         return res.status(400).json({ message: 'Le consommable prophylaxie doit être un produit consommable hors aliment/matériel' });
       }
@@ -1331,8 +1257,12 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
           updated_at: new Date().toISOString(),
         })
         .eq('company_id', companyId)
-        .eq('id', stockRes.data.id);
+        .eq('id', stockRes.data.id)
+        .eq('est_archive', false)
+        .select('id')
+        .maybeSingle();
       if (saveStock.error) return res.status(400).json({ message: saveStock.error.message });
+      if (!saveStock.data) return res.status(409).json({ message: 'Le stock a été archivé ou supprimé. Actualisez puis réessayez.' });
 
       events[idx].prophylaxieStockId = consommationStockId;
       events[idx].prophylaxieType = consommationType || stockRes.data.nom;

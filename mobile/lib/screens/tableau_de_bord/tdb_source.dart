@@ -8,8 +8,9 @@ class ChiffresPeriode {
   final double ventes;
   final double depenses;
   final int nbCommandes;
+  final int? ventesDatesEstimees;
 
-  const ChiffresPeriode({this.ventes = 0, this.depenses = 0, this.nbCommandes = 0});
+  const ChiffresPeriode({this.ventes = 0, this.depenses = 0, this.nbCommandes = 0, this.ventesDatesEstimees});
 
   double get resultat => ventes - depenses;
 
@@ -17,6 +18,7 @@ class ChiffresPeriode {
     ventes: _d(j['chiffreAffairesTotal']),
     depenses: _d(j['depensesTotales']),
     nbCommandes: _d(j['nbCommandes']).round(),
+    ventesDatesEstimees: j['ventesDatesEstimees'] == null ? null : _d(j['ventesDatesEstimees']).round(),
   );
 }
 

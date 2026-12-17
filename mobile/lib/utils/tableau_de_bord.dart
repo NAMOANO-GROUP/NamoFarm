@@ -216,8 +216,9 @@ class MoisTendance {
   final int mois;
   final double ventes;
   final double depenses;
+  final int? datesEstimees;
 
-  const MoisTendance(this.annee, this.mois, this.ventes, this.depenses);
+  const MoisTendance(this.annee, this.mois, this.ventes, this.depenses, {this.datesEstimees});
 
   double get resultat => ventes - depenses;
 }
@@ -230,6 +231,15 @@ double _valeurMois(Map<String, dynamic>? data, String cle, int mois) {
     }
   }
   return 0;
+}
+
+int? _datesEstimeesMois(Map<String, dynamic>? data, int mois) {
+  for (final e in (data?['ventes'] as List? ?? const []).whereType<Map>()) {
+    if ((e['mois'] as num?)?.toInt() == mois) {
+      return (e['datesEstimees'] as num?)?.toInt();
+    }
+  }
+  return null;
 }
 
 /// Les 12 derniers mois (jusqu'au mois en cours) à partir des réponses /dashboard/tendance-mensuelle
@@ -250,6 +260,7 @@ List<MoisTendance> douzeDerniersMois({
           d.month,
           _valeurMois(data, 'ventes', d.month),
           _valeurMois(data, 'depenses', d.month),
+          datesEstimees: _datesEstimeesMois(data, d.month),
         );
       }(),
   ];

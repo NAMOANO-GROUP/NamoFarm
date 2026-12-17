@@ -183,7 +183,7 @@ class _BandeCarte extends StatelessWidget {
                 children: [
                   _Mesure('Dépensé', fcfa(cout)),
                   _Mesure('Vendu', fcfa(revenus)),
-                  _Mesure('Coût au kg', coutKg == null ? '—' : fcfa(coutKg)),
+                  _Mesure('Coût au kg', coutKg == null ? 'Indisponible' : fcfa(coutKg)),
                 ],
               ),
               if (prixMin > 0 && effectif > 0) ...[

@@ -76,14 +76,33 @@ class _StocksScreenState extends State<StocksScreen> {
           if (provider.isLoading) {
             return const Center(child: CircularProgressIndicator());
           }
+          if (provider.stocks.isEmpty && provider.lastError != null) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Impossible de charger les stocks : ${provider.lastError}'),
+                  TextButton(onPressed: provider.chargerStocks, child: const Text('Réessayer')),
+                ],
+              ),
+            );
+          }
           if (provider.stocks.isEmpty) {
-            return EmptyState(
-              icon: Icons.inventory_2_outlined,
-              title: 'Aucun stock',
-              subtitle: 'Ajoutez aliments, médicaments, etc.',
-              actionLabel: 'Nouveau stock',
-              actionIcon: Icons.add,
-              onAction: _showAjouterStockDialog,
+            return Column(
+              children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+                ),
+                Expanded(child: EmptyState(
+                  icon: Icons.inventory_2_outlined,
+                  title: 'Aucun stock',
+                  subtitle: 'Ajoutez aliments, médicaments, etc.',
+                  actionLabel: 'Nouveau stock',
+                  actionIcon: Icons.add,
+                  onAction: _showAjouterStockDialog,
+                )),
+              ],
             );
           }
 
@@ -102,6 +121,10 @@ class _StocksScreenState extends State<StocksScreen> {
           return ListView(
             padding: const EdgeInsets.all(12),
             children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+              ),
               // Filtre et bouton d'ajout sur la même ligne (comme Fournisseurs).
               Row(
                 children: [
@@ -311,8 +334,8 @@ class _StocksScreenState extends State<StocksScreen> {
           onPressed: () => _showHistoriqueDialog(stock),
         ),
         IconButton(
-          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-          tooltip: 'Supprimer stock',
+          icon: const Icon(Icons.archive_outlined),
+          tooltip: 'Archiver stock',
           onPressed: () => _confirmerSuppressionStock(stock),
         ),
       ],
@@ -368,7 +391,7 @@ class _StocksScreenState extends State<StocksScreen> {
         ),
         PopupMenuItem(
           value: 'supprimer',
-          child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.delete_outline, color: Colors.redAccent), title: Text('Supprimer')),
+          child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.archive_outlined), title: Text('Archiver')),
         ),
       ],
     );
@@ -380,14 +403,14 @@ class _StocksScreenState extends State<StocksScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Supprimer ce stock ?'),
-        content: Text('Le stock "${stock.nom}" sera supprimé définitivement.'),
+        title: const Text('Archiver ce stock ?'),
+        content: Text('Le stock "${stock.nom}" sera masqué des listes actives. Ses mouvements et ses coûts historiques seront conservés. Vous pourrez le rétablir.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Supprimer'),
+            child: const Text('Archiver'),
           ),
         ],
       ),
@@ -395,17 +418,61 @@ class _StocksScreenState extends State<StocksScreen> {
 
     if (confirmed != true || !mounted) return;
     final provider = context.read<StocksProvider>();
-    final ok = await provider.supprimerStock(stock.id!);
+    final ok = await provider.archiverStock(stock.id!);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           ok
-              ? 'Stock supprimé'
-              : (provider.lastError?.isNotEmpty == true ? provider.lastError! : 'Suppression impossible'),
+              ? 'Stock archivé'
+              : (provider.lastError?.isNotEmpty == true ? provider.lastError! : 'Archivage impossible'),
         ),
       ),
     );
+  }
+
+  Future<void> _afficherArchives() async {
+    final provider = context.read<StocksProvider>();
+    try {
+      final archives = await provider.chargerArchives();
+      if (!mounted) return;
+      final stock = await showDialog<Stock>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Stocks archivés'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: archives.isEmpty
+                ? const Text('Aucun stock archivé.')
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in archives)
+                        ListTile(
+                          title: Text(item.nom),
+                          trailing: TextButton(
+                            onPressed: item.id == null ? null : () => Navigator.pop(ctx, item),
+                            child: const Text('Rétablir'),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+        ),
+      );
+      if (stock == null || stock.id == null || !mounted) return;
+      final ok = await provider.retablirStock(stock.id!);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? 'Stock rétabli' : (provider.lastError ?? 'Rétablissement impossible')),
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Impossible de charger les archives : ${e.toString().replaceFirst('Exception: ', '')}'),
+      ));
+    }
   }
 
   String _categorieLabel(String cat) {

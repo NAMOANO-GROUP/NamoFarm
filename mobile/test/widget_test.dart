@@ -16,6 +16,7 @@ class FakeStocksProvider extends StocksProvider {
   FakeStocksProvider({required List<Stock> stocks}) : _stocksState = List<Stock>.from(stocks);
 
   final List<Stock> _stocksState;
+  final List<Stock> _archives = [];
   int chargerStocksCalls = 0;
   final List<Map<String, dynamic>> ajouterMouvementCalls = [];
   final List<String> effacerHistoriqueCalls = [];
@@ -32,6 +33,27 @@ class FakeStocksProvider extends StocksProvider {
   @override
   Future<void> chargerStocks() async {
     chargerStocksCalls += 1;
+  }
+
+  @override
+  Future<List<Stock>> chargerArchives() async => List.of(_archives);
+
+  @override
+  Future<bool> archiverStock(String stockId) async {
+    final index = _stocksState.indexWhere((stock) => stock.id == stockId);
+    if (index < 0) return false;
+    _archives.add(_stocksState.removeAt(index));
+    notifyListeners();
+    return true;
+  }
+
+  @override
+  Future<bool> retablirStock(String stockId) async {
+    final index = _archives.indexWhere((stock) => stock.id == stockId);
+    if (index < 0) return false;
+    _stocksState.add(_archives.removeAt(index));
+    notifyListeners();
+    return true;
   }
 
   @override
@@ -180,6 +202,32 @@ Widget _wrapWithMaterialApp(Widget child) {
 }
 
 void main() {
+  testWidgets('Un stock archivé conserve son historique et peut être rétabli', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final provider = FakeStocksProvider(stocks: [
+      Stock(id: 's1', nom: 'Aliment', categorie: 'aliment', unite: 'kg', quantiteActuelle: 5, seuilAlerte: 0, prixUnitaire: 10),
+    ]);
+    await tester.pumpWidget(ChangeNotifierProvider<StocksProvider>.value(
+      value: provider,
+      child: _wrapWithMaterialApp(const StocksScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Archiver stock'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('mouvements et ses coûts historiques seront conservés'), findsOneWidget);
+    await tester.tap(find.text('Archiver'));
+    await tester.pumpAndSettle();
+    expect(provider.stocks, isEmpty);
+    await tester.tap(find.text('Stocks archivés'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rétablir'));
+    await tester.pumpAndSettle();
+    expect(provider.stocks.single.nom, 'Aliment');
+  });
+
   testWidgets('Stocks UI allows adding two movements and opening history', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1600, 1200);
     tester.view.devicePixelRatio = 1.0;

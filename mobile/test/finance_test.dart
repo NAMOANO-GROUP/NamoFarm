@@ -515,6 +515,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Bande B11'), findsOneWidget);
       expect(find.text('Terminée avec un bénéfice'), findsOneWidget);
+      expect(find.text('Indisponible'), findsOneWidget);
       expect(find.textContaining('Coût fixe'), findsNothing);
       expect(tester.takeException(), isNull);
     });

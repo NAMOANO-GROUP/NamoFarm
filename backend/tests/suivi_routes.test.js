@@ -6,15 +6,17 @@ const supabase = require('../services/supabase');
 const scope = require('../services/company_scope');
 let bande;
 let stock;
+let secondStock;
 let rpcCalls;
 let rpcError;
 
 supabase.getAdminClient = () => ({
   from(table) {
+    let id;
     const query = {
       select() { return query; },
-      eq() { return query; },
-      async maybeSingle() { return { data: table === 'bandes' ? bande : stock, error: null }; },
+      eq(key, value) { if (key === 'id') id = value; return query; },
+      async maybeSingle() { return { data: table === 'bandes' ? bande : (id === 'st2' ? secondStock : stock), error: null }; },
     };
     return query;
   },
@@ -56,6 +58,7 @@ test.beforeEach(() => {
     suivi_journalier: [{ _id: 's1', date: '2026-10-02T00:00:00.000Z', mortaliteJour: 3, alimentationKg: 10, alimentationStockId: 'st1', champHistorique: 'conservé' }],
   };
   stock = { id: 'st1', categorie: 'aliment', quantite_actuelle: 90, mouvements: [{ suiviId: 's1', quantite: 10 }] };
+  secondStock = { id: 'st2', nom: 'Autre aliment', categorie: 'aliment', quantite_actuelle: 40, prix_unitaire: 5, mouvements: [] };
   rpcCalls = [];
   rpcError = null;
 });
@@ -134,3 +137,48 @@ test('conflit de mortalité signalé sans écriture partielle', async () => {
   assert.equal(res.status, 409);
   assert.equal(bande.nombre_actuel, 97);
 });
+
+test('changement alimentaire transmet les deux instantanés sans modifier les tableaux originaux', async () => {
+    const res = await fetch(`${url}/suivi/s1/alimentation`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alimentationStockId: 'st2' }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rpcCalls[0].name, 'corriger_alimentation_bande_atomique');
+    const args = rpcCalls[0].args;
+    assert.equal(args.p_ancien_mouvements_avant.length, 1);
+    assert.equal(args.p_nouveau_mouvements_avant.length, 0);
+    assert.equal(args.p_ancien_quantite_apres, 100);
+    assert.equal(args.p_nouveau_quantite_apres, 30);
+    assert.equal(args.p_nouveau_mouvements_apres[0].coutUnitaire, 5);
+    assert.equal(stock.mouvements.length, 1);
+    assert.equal(secondStock.mouvements.length, 0);
+  });
+
+  test('même aliment utilise la transaction, et stock insuffisant ou mouvement ambigu sont refusés', async () => {
+    const modifier = (id) => fetch(`${url}/suivi/s1/alimentation`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alimentationStockId: id }),
+    });
+    assert.equal((await modifier('st1')).status, 200);
+    assert.equal(rpcCalls[0].args.p_ancien_id, rpcCalls[0].args.p_nouveau_id);
+    rpcCalls = [];
+    secondStock.quantite_actuelle = 5;
+    assert.equal((await modifier('st2')).status, 400);
+    stock.mouvements.push({ suiviId: 's1', quantite: 10 });
+    assert.equal((await modifier('st2')).status, 409);
+    assert.equal(rpcCalls.length, 0);
+  });
+
+  test('la correction alimentaire signale migration absente et conflits', async () => {
+    const modifier = () => fetch(`${url}/suivi/s1/alimentation`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alimentationStockId: 'st2' }),
+    });
+    rpcError = { code: 'PGRST202', message: 'fonction introuvable' };
+    const missing = await modifier();
+    assert.equal(missing.status, 503);
+    assert.match((await missing.json()).message, /add_archivage_stocks/);
+    rpcError = { code: '40001', message: 'Stock modifié' };
+    assert.equal((await modifier()).status, 409);
+  });

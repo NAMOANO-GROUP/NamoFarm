@@ -51,19 +51,27 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
   }
 
   Future<void> _rattraperVentes(BandesProvider bandes) async {
-    final r = await bandes.rattraperVentesUneFois();
-    if ((r.sujets > 0 || r.ignorees > 0) && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 8),
-          content: Text([
-            if (r.sujets > 0) 'Ventes déjà payées : ${r.sujets} sujet(s) retiré(s) des effectifs des bandes.',
-            if (r.ignorees > 0)
-              '${r.ignorees} commande(s) payée(s) avec une quantité supérieure à l’effectif de la bande : '
-                  'corrigez-les dans Commandes (bouton « Corriger »).',
-          ].join('\n')),
-        ),
-      );
+    try {
+      final r = await bandes.rattraperVentesUneFois();
+      if ((r.sujets > 0 || r.ignorees > 0) && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 8),
+            content: Text([
+              if (r.sujets > 0) 'Ventes déjà payées : ${r.sujets} sujet(s) retiré(s) des effectifs des bandes.',
+              if (r.ignorees > 0)
+                '${r.ignorees} commande(s) payée(s) avec une quantité supérieure à l’effectif de la bande : '
+                    'corrigez-les dans Commandes (bouton « Corriger »).',
+            ].join('\n')),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('Rattrapage des ventes impossible : ${e.toString().replaceFirst('Exception: ', '')}'),
+      ));
     }
   }
 

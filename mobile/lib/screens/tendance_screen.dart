@@ -35,6 +35,7 @@ class _TendanceScreenState extends State<TendanceScreen> {
   bool _loading = true;
   String? _error;
   List<double> _valeurs = List<double>.filled(12, 0);
+  int? _datesEstimees;
 
   @override
   void initState() {
@@ -59,6 +60,7 @@ class _TendanceScreenState extends State<TendanceScreen> {
       if (!mounted) return;
       setState(() {
         _valeurs = vals;
+        _datesEstimees = (data['ventesDatesEstimees'] as num?)?.toInt();
         _loading = false;
       });
     } catch (e) {
@@ -129,6 +131,15 @@ class _TendanceScreenState extends State<TendanceScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  if (widget.kind == 'ventes' && (_datesEstimees == null || _datesEstimees! > 0))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        _datesEstimees == null
+                            ? 'Dates de paiement non vérifiées : mettez le serveur à jour.'
+                            : '$_datesEstimees vente(s) : date estimée à partir de la création de la commande.',
+                      ),
+                    ),
                   if (_error != null && _error!.isNotEmpty)
                     Card(
                       color: Theme.of(context).brightness == Brightness.dark

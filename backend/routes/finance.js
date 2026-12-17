@@ -524,13 +524,12 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
         if (!s.date) continue;
         const g = Number(s.poidsMotenG || s.poidsMoyenG || 0);
         const date = new Date(s.date).getTime();
-        if (g > 0 && !Number.isNaN(date) && date >= derniereDate) {
+        if (Number.isFinite(g) && g > 0 && !Number.isNaN(date) && date >= derniereDate) {
           dernierG = g;
           derniereDate = date;
         }
       }
-      if (dernierG <= 0) dernierG = Number(bande.objectif_poids_g || 0);
-      return dernierG > 0 ? dernierG / 1000 : 0;
+      return dernierG > 0 ? dernierG / 1000 : null;
     }
 
     const consoByBande = await fetchConsommationByBande(api, companyId);
@@ -564,7 +563,7 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
       const tauxMortalite = nombreInitial > 0 ? (mortalite / nombreInitial) * 100 : 0;
       const coutParSujet = effectifProduit > 0 ? coutTotal / effectifProduit : 0;
       const poidsMoyenKg = lastPoidsKg(b);
-      const productionKg = effectifProduit * poidsMoyenKg;
+      const productionKg = poidsMoyenKg == null ? 0 : effectifProduit * poidsMoyenKg;
       const coutParKg = productionKg > 0 ? coutTotal / productionKg : null;
       const suiviAliment = Array.isArray(b.suivi_journalier) ? b.suivi_journalier : [];
       const consoAlimentKg = suiviAliment.reduce((s, j) => s + Number(j.alimentationKg || 0), 0);
@@ -600,7 +599,7 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
         // "Break-even price": price you must sell each bird at to cover all costs.
         coutParSujet: Number(coutParSujet.toFixed(2)),
         seuilRentabiliteParSujet: Number(coutParSujet.toFixed(2)),
-        poidsMoyenKg: Number(poidsMoyenKg.toFixed(3)),
+        poidsMoyenKg: poidsMoyenKg == null ? null : Number(poidsMoyenKg.toFixed(3)),
         coutParKg: coutParKg == null ? null : Number(coutParKg.toFixed(2)),
       };
     });

@@ -96,14 +96,34 @@ class StocksProvider with ChangeNotifier {
     }
   }
 
-  Future<bool> supprimerStock(String stockId) async {
+  Future<List<Stock>> chargerArchives() async {
+    final data = await ApiService.getStocksArchives();
+    return data.map((json) => Stock.fromJson(json)).toList();
+  }
+
+  Future<bool> archiverStock(String stockId) async {
     try {
       _lastError = null;
-      await ApiService.supprimerStock(stockId);
+      await ApiService.archiverStock(stockId);
       await chargerStocks();
+      if (_lastError != null) throw Exception('Stock archivé, mais actualisation impossible : $_lastError');
       return true;
     } catch (e) {
       debugPrint('Erreur: $e');
+      _lastError = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> retablirStock(String stockId) async {
+    try {
+      _lastError = null;
+      await ApiService.retablirStock(stockId);
+      await chargerStocks();
+      if (_lastError != null) throw Exception('Stock rétabli, mais actualisation impossible : $_lastError');
+      return true;
+    } catch (e) {
       _lastError = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
       return false;

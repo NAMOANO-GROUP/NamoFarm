@@ -188,6 +188,13 @@ function mapStockRow(row) {
   };
 }
 
+function erreurLectureStocks(res, error) {
+  if ((error.message || '').includes('est_archive')) {
+    return res.status(503).json({ message: 'Exécutez le script SQL add_archivage_stocks_et_correction_aliment.sql dans Supabase.' });
+  }
+  return res.status(500).json({ message: error.message });
+}
+
 router.get('/', requirePermission('stocks.read'), async (req, res) => {
   try {
     const client = getAdminClient();
@@ -197,10 +204,11 @@ router.get('/', requirePermission('stocks.read'), async (req, res) => {
       .from('stocks')
       .select('*')
       .eq('company_id', companyId)
+      .eq('est_archive', false)
       .order('categorie', { ascending: true })
       .order('nom', { ascending: true });
 
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    if (result.error) return erreurLectureStocks(res, result.error);
     return res.json((result.data || []).map(mapStockRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
@@ -216,10 +224,11 @@ router.get('/categorie/:categorie', requirePermission('stocks.read'), async (req
       .from('stocks')
       .select('*')
       .eq('company_id', companyId)
+      .eq('est_archive', false)
       .eq('categorie', req.params.categorie)
       .order('nom', { ascending: true });
 
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    if (result.error) return erreurLectureStocks(res, result.error);
     return res.json((result.data || []).map(mapStockRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
@@ -231,11 +240,24 @@ router.get('/alertes', requirePermission('stocks.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const result = await client.from('stocks').select('*').eq('company_id', companyId);
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    const result = await client.from('stocks').select('*').eq('company_id', companyId).eq('est_archive', false);
+    if (result.error) return erreurLectureStocks(res, result.error);
 
     const rows = (result.data || []).filter((s) => Number(s.quantite_actuelle || 0) <= Number(s.seuil_alerte || 0));
     return res.json(rows.map(mapStockRow));
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/archives', requirePermission('stocks.read'), async (req, res) => {
+  try {
+    const client = getAdminClient();
+    const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
+    const result = await client.from('stocks').select('*').eq('company_id', companyId)
+      .eq('est_archive', true).order('nom', { ascending: true });
+    if (result.error) return erreurLectureStocks(res, result.error);
+    return res.json((result.data || []).map(mapStockRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -336,6 +358,7 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
 
     if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
     if (!stockRes.data) return res.status(404).json({ message: 'Stock non trouvé' });
+    if (stockRes.data.est_archive) return res.status(409).json({ message: 'Rétablissez le stock archivé avant de saisir un mouvement.' });
 
     if (!req.body.date) return res.status(400).json({ message: 'La date est obligatoire' });
     const dateMouvement = new Date(req.body.date);
@@ -552,6 +575,7 @@ router.put('/:id', requirePermission('stocks.update'), async (req, res) => {
       .update(updates)
       .eq('company_id', companyId)
       .eq('id', req.params.id)
+      .eq('est_archive', false)
       .select('*')
       .maybeSingle();
 
@@ -564,26 +588,33 @@ router.put('/:id', requirePermission('stocks.update'), async (req, res) => {
   }
 });
 
-router.delete('/:id', requirePermission('stocks.delete'), async (req, res) => {
+async function changerArchivage(req, res, archive) {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const removed = await client
+    const saved = await client
       .from('stocks')
-      .delete()
+      .update({ est_archive: archive, updated_at: new Date().toISOString() })
       .eq('company_id', companyId)
       .eq('id', req.params.id)
       .select('id')
       .maybeSingle();
 
-    if (removed.error) return res.status(500).json({ message: removed.error.message });
-    if (!removed.data) return res.status(404).json({ message: 'Stock non trouvé' });
+    if (saved.error?.message?.includes('est_archive')) {
+      return res.status(503).json({ message: 'Exécutez le script SQL add_archivage_stocks_et_correction_aliment.sql dans Supabase.' });
+    }
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
+    if (!saved.data) return res.status(404).json({ message: 'Stock non trouvé' });
 
-    return res.json({ message: 'Stock supprimé' });
+    return res.json({ message: archive ? 'Stock archivé' : 'Stock rétabli' });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
-});
+}
+
+router.post('/:id/archiver', requirePermission('stocks.delete'), (req, res) => changerArchivage(req, res, true));
+router.post('/:id/retablir', requirePermission('stocks.delete'), (req, res) => changerArchivage(req, res, false));
+router.delete('/:id', requirePermission('stocks.delete'), (req, res) => changerArchivage(req, res, true));
 
 module.exports = router;

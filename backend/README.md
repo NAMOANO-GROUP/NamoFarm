@@ -44,6 +44,12 @@ Routes sous `/api/finance` (`routes/finance.js`).
 - `GET /mouvements` et `/mouvements/export.csv` : `dateFrom` / `dateTo` envoyés avec fuseau (ex. `...Z`) sont pris tels
   quels ; sans fuseau, début / fin de journée côté serveur (`services/finance_dates.js`).
 - Le solde actuel exclut les mouvements futurs ; le chiffre d'affaires des rapports comprend les commandes payées.
+- Le tableau de bord répartit les ventes selon la date de l'encaissement lorsqu'il est identifié sans ambiguïté.
+  Sinon, il utilise la date de création de commande et signale cette estimation. Les indicateurs de nombre de
+  commandes restent basés sur leur date de création.
+- Le coût par kg est indisponible sans pesée réelle ; le poids objectif n'est pas une pesée.
+- L'archivage d'un stock le retire des listes actives et des alertes sans effacer ses mouvements ni les coûts
+  historiques. Il peut être rétabli depuis « Stocks archivés ».
 - Le masquage des historiques de commandes et de stock conserve les données nécessaires aux calculs. Les mouvements
   financiers liés à une opération ne peuvent pas être modifiés ou supprimés directement dans Finance.
 - Le masquage de l'historique Finance concerne le journal et son export CSV, pas les calculs. Les administrateurs
@@ -56,9 +62,14 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
 2. `scripts/sql/add_masquage_historiques.sql`.
 3. `scripts/sql/add_mouvements_atomiques.sql`.
 4. `scripts/sql/add_masquage_finance.sql`.
+5. `scripts/sql/add_archivage_stocks_et_correction_aliment.sql` pour l'archivage des stocks, la correction
+   transactionnelle du stock alimentaire et le rattrapage transactionnel des effectifs.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
 explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le
 backend corrigé avant l'application : les anciennes versions du backend suppriment les mouvements lors de l'effacement.
+En particulier, l'ancienne route de suppression d'un stock reste destructrice tant que l'ancien backend fonctionne,
+même après la migration. Les nouvelles applications utilisent une route d'archivage dédiée ; mettre aussi à jour les
+anciens clients. L'archivage ne protège pas contre toutes les écritures concurrentes des anciens parcours de saisie.
 
 Tests : `npm test`.

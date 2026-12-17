@@ -1141,23 +1141,21 @@ router.post('/rattrapage-effectifs-bandes', requireAdmin, async (req, res) => {
     const ignorees = [];
     for (const row of aTraiter) {
       const quantite = ventesBandes.quantiteAnimaux(row.produits);
-      const sortie = await ventesBandes.retirerDeLaBande(apiClient, companyId, ventesBandes.bandeIdDe(row), quantite);
-      if (!sortie.ok) {
-        if (sortie.insuffisant) ignorees.push({ id: row.id, quantite, bande: sortie.bandeNom });
+      const saved = await apiClient.rpc('rattraper_effectif_commande_atomique', {
+        p_company_id: companyId, p_commande_id: row.id, p_commande_avant: row,
+        p_bande_id: ventesBandes.bandeIdDe(row), p_quantite: quantite,
+      });
+      if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL add_archivage_stocks_et_correction_aliment.sql dans Supabase.' });
+      if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+      if (saved.error) return res.status(500).json({ message: saved.error.message });
+      if (saved.data?.statut === 'deja_traitee') continue;
+      if (saved.data?.statut === 'insuffisant') {
+        ignorees.push({ id: row.id, quantite, bande: saved.data.bande });
         continue;
       }
-      const historique = [
-        ...(Array.isArray(row.historique_actions) ? row.historique_actions : []),
-        ventesBandes.entreeHistorique(sortie.retire, sortie.bandeNom, 'Rattrapage des ventes'),
-      ];
-      const saved = await updateCommandeCompat(apiClient, companyId, row.id, { historique_actions: historique });
-      if (saved.error) {
-        // La bande est déjà mise à jour : on remet l'effectif pour éviter un double retrait au prochain rattrapage.
-        await ventesBandes.retirerDeLaBande(apiClient, companyId, ventesBandes.bandeIdDe(row), -sortie.retire);
-        continue;
-      }
+      if (saved.data?.statut !== 'traitee') return res.status(500).json({ message: 'Résultat de rattrapage invalide.' });
       commandes += 1;
-      sujets += sortie.retire;
+      sujets += quantite;
     }
     return res.json({ commandes, sujets, ignorees });
   } catch (err) {
