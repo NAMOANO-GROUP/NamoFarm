@@ -5,6 +5,8 @@ const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requireAnyPermission } = require('../middleware/auth');
 const { lireToutesPages } = require('../services/pagination');
+const { fetchConsommationByBande, coutsFixesBande } = require('../services/couts_bande');
+const { statistiquesCouvees } = require('../services/statistiques_couvees');
 
 const router = express.Router();
 
@@ -12,9 +14,13 @@ const REPORT_PERMS = ['reports.sales', 'reports.tech', 'reports.full'];
 
 // Select that tolerates a not-yet-created table (returns []), so the report never
 // breaks if the optional module migrations (couvees, sante...) haven't been run.
-async function safeSelect(api, table, columns, companyId) {
+async function safeSelect(api, table, columns, companyId, dateMax = null) {
   const selection = columns.split(',').includes('id') ? columns : `id,${columns}`;
-  const res = await lireToutesPages(() => api.from(table).select(selection).eq('company_id', companyId));
+  const res = await lireToutesPages(() => {
+    let query = api.from(table).select(selection).eq('company_id', companyId);
+    if (dateMax) query = query.lte('date_mouvement', dateMax.toISOString());
+    return query;
+  });
   if (res.error) {
     const msg = (res.error.message || '').toString().toLowerCase();
     const optional = ['couvees', 'traitements_sanitaires'].includes(table);
@@ -31,12 +37,14 @@ function isPaid(row) {
 }
 
 async function computeReportData(api, companyId) {
-  const [commandes, treso, bandes, couvees, traitements] = await Promise.all([
+  const maintenant = new Date();
+  const [commandes, treso, bandes, couvees, traitements, consoByBande] = await Promise.all([
     safeSelect(api, 'commandes', 'id,bande_id,statut,montant_total', companyId),
-    safeSelect(api, 'tresorerie_mouvements', 'nature,montant,reference_type,reference_id', companyId),
-    safeSelect(api, 'bandes', 'id,nom,statut,type_volaille,nombre_initial,nombre_actuel,mortalite_totale', companyId),
-    safeSelect(api, 'couvees', 'nb_oeufs_incubes,nb_oeufs_fertiles,nb_eclos', companyId),
+    safeSelect(api, 'tresorerie_mouvements', 'nature,montant,date_mouvement,reference_type,reference_id', companyId, maintenant),
+    safeSelect(api, 'bandes', '*', companyId),
+    safeSelect(api, 'couvees', 'statut,nb_oeufs_incubes,nb_eclos', companyId),
     safeSelect(api, 'traitements_sanitaires', 'date_traitement,delai_attente_jours', companyId),
+    fetchConsommationByBande(api, companyId, maintenant),
   ]);
 
   // Finances
@@ -53,11 +61,7 @@ async function computeReportData(api, companyId) {
   const tauxMortalite = effectifInitial > 0 ? (mortalite / effectifInitial) * 100 : 0;
 
   // Reproduction
-  const totalIncubes = couvees.reduce((s, c) => s + Number(c.nb_oeufs_incubes || 0), 0);
-  const totalFertiles = couvees.reduce((s, c) => s + Number(c.nb_oeufs_fertiles || 0), 0);
-  const totalEclos = couvees.reduce((s, c) => s + Number(c.nb_eclos || 0), 0);
-  const tauxFertilite = totalIncubes > 0 ? (totalFertiles / totalIncubes) * 100 : 0;
-  const tauxEclosion = (totalFertiles > 0 ? totalEclos / totalFertiles : (totalIncubes > 0 ? totalEclos / totalIncubes : 0)) * 100;
+  const { totalIncubes, totalEclos, tauxEclosion } = statistiquesCouvees(couvees);
 
   // Santé
   const now = Date.now();
@@ -92,7 +96,8 @@ async function computeReportData(api, companyId) {
     const id = String(b.id);
     // Le coût des poussins est inclus dans les dépenses (type "Achat de sujet" affecté à la bande).
     const depenses = Number(depByBande.get(id) || 0);
-    const coutTotal = depenses;
+    const { coutFixe, coutAmortissement } = coutsFixesBande(b);
+    const coutTotal = depenses + Number(consoByBande.get(id) || 0) + coutFixe + coutAmortissement;
     const revenus = Number(revenusByBande.get(id) || 0);
     return {
       nom: b.nom || '',
@@ -107,7 +112,7 @@ async function computeReportData(api, companyId) {
     generatedAt: new Date().toISOString(),
     finances: { ca, dep, entrees, benef, marge, nbCommandes: commandes.length },
     elevage: { nbBandes: bandes.length, effectifInitial, effectifActuel, mortalite, tauxMortalite },
-    reproduction: { nbCouvees: couvees.length, totalIncubes, totalFertiles, totalEclos, tauxFertilite, tauxEclosion },
+    reproduction: { nbCouvees: couvees.length, totalIncubes, totalEclos, tauxEclosion },
     sante: { nbTraitements: traitements.length, delaiEnCours },
     perBande,
   };
@@ -154,8 +159,8 @@ router.get('/global.pdf', requireAnyPermission(REPORT_PERMS), async (req, res) =
 
     section('Reproduction / Couvoir');
     doc.text(`Couvées: ${data.reproduction.nbCouvees}`);
-    doc.text(`Œufs incubés / fertiles / éclos: ${data.reproduction.totalIncubes} / ${data.reproduction.totalFertiles} / ${data.reproduction.totalEclos}`);
-    doc.text(`Taux fertilité: ${data.reproduction.tauxFertilite.toFixed(1)}%  |  Taux éclosion: ${data.reproduction.tauxEclosion.toFixed(1)}%`);
+    doc.text(`Œufs incubés / éclos: ${data.reproduction.totalIncubes} / ${data.reproduction.totalEclos}`);
+    doc.text(`Fertilité: non vérifiée  |  Éclosion sur incubés (couvées écloses): ${data.reproduction.tauxEclosion == null ? 'indisponible' : `${data.reproduction.tauxEclosion.toFixed(1)}%`}`);
 
     section('Santé / Prophylaxie');
     doc.text(`Traitements enregistrés: ${data.sante.nbTraitements}`);
@@ -197,10 +202,10 @@ router.get('/global.xlsx', requireAnyPermission(REPORT_PERMS), async (req, res) 
     kpi.addRow(['Taux mortalité (%)', Number(data.elevage.tauxMortalite.toFixed(2))]);
     kpi.addRow(['Couvées', data.reproduction.nbCouvees]);
     kpi.addRow(['Œufs incubés', data.reproduction.totalIncubes]);
-    kpi.addRow(['Œufs fertiles', data.reproduction.totalFertiles]);
+    kpi.addRow(['Fertilité', 'Non vérifiée']);
     kpi.addRow(['Poussins éclos', data.reproduction.totalEclos]);
-    kpi.addRow(['Taux fertilité (%)', Number(data.reproduction.tauxFertilite.toFixed(2))]);
-    kpi.addRow(['Taux éclosion (%)', Number(data.reproduction.tauxEclosion.toFixed(2))]);
+    kpi.addRow(['Taux fertilité (%)', 'Non vérifié']);
+    kpi.addRow(['Taux éclosion sur incubés (%)', data.reproduction.tauxEclosion == null ? 'Indisponible' : Number(data.reproduction.tauxEclosion.toFixed(2))]);
     kpi.addRow(['Traitements', data.sante.nbTraitements]);
     kpi.addRow(["Délais d'attente en cours", data.sante.delaiEnCours]);
     kpi.getRow(1).font = { bold: true };

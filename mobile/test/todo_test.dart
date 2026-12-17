@@ -21,7 +21,7 @@ class _Auth extends AuthProvider {
 
 /// Faux provider : listes en mémoire et enregistrement des actions, aucun appel réseau.
 class _FakeTodo extends AlertesProvider {
-  _FakeTodo({List<Alerte> ouvertes = const [], List<Alerte> auto = const [], List<Alerte> terminees = const []})
+  _FakeTodo({List<Alerte> ouvertes = const [], List<Alerte> auto = const [], List<Alerte> terminees = const [], this.erreurTest})
       : _ouvertes = [...ouvertes],
         _auto = [...auto],
         _terminees = [...terminees];
@@ -31,6 +31,7 @@ class _FakeTodo extends AlertesProvider {
   List<Alerte> _terminees;
   final List<String> calls = [];
   final List<Map<String, dynamic>> created = [];
+  final String? erreurTest;
 
   @override
   List<Alerte> get alertes => _ouvertes;
@@ -42,6 +43,10 @@ class _FakeTodo extends AlertesProvider {
   List<Alerte> get historiqueAlertesAutomatiques => const [];
   @override
   bool get isLoading => false;
+  @override
+  List<String> get erreursChargement => erreurTest == null ? [] : [erreurTest!];
+  @override
+  Future<void> chargerTout() async => calls.add('actualiser');
 
   @override
   Future<void> chargerAlertes({String? period}) async {}
@@ -126,6 +131,15 @@ Alerte _tache(String id, String titre, DateTime date,
 
 void main() {
   final now = DateTime(2026, 10, 28, 10); // mercredi
+
+  testWidgets('Une erreur de chargement des alertes reste visible et peut être réessayée', (tester) async {
+    final provider = _FakeTodo(erreurTest: 'Alertes automatiques indisponibles');
+    await tester.pumpWidget(_app(provider));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Alertes automatiques indisponibles'), findsOneWidget);
+    await tester.tap(find.text('Réessayer'));
+    expect(provider.calls, contains('actualiser'));
+  });
 
   group('Logique Todo', () {
     test('filtrerTodo : échéances cumulables et Mes tâches', () {

@@ -4,6 +4,7 @@ const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAdmin } = require('../middleware/auth');
 const { parseBorneDate } = require('../services/finance_dates');
 const { lireToutesPages } = require('../services/pagination');
+const { fetchConsommationByBande, coutsFixesBande } = require('../services/couts_bande');
 
 const router = express.Router();
 const COMMANDES_COMPANY_COLUMNS = ['company_id', 'companyId'];
@@ -249,33 +250,6 @@ async function fetchCommandesCompat(api, companyId) {
   }
 
   return { data: [], error: lastError };
-}
-
-// Coût analytique de consommation (aliment + prophylaxie) attribué à chaque bande.
-// Les sorties de stock liées à une bande ne génèrent pas de mouvement de trésorerie
-// (l'argent sort à l'achat du stock), mais leur VALEUR consommée doit être imputée
-// à la bande pour un coût de revient exact. Retourne une Map bandeId -> montant.
-async function fetchConsommationByBande(api, companyId) {
-  const consoByBande = new Map();
-  const stocksRes = await lireToutesPages(() => api
-    .from('stocks')
-    .select('id,mouvements')
-    .eq('company_id', companyId));
-  if (stocksRes.error) throw new Error(`Impossible de charger la consommation de stock : ${stocksRes.error.message}`);
-
-  for (const stock of stocksRes.data || []) {
-    const mouvements = Array.isArray(stock.mouvements) ? stock.mouvements : [];
-    for (const mvt of mouvements) {
-      if ((mvt?.type || '') !== 'sortie') continue;
-      const bandeId = mvt.bandeId || mvt.bande_id;
-      if (!bandeId) continue;
-      const valeur = Number(mvt.quantite || 0) * Number(mvt.coutUnitaire || 0);
-      if (!valeur) continue;
-      const key = String(bandeId);
-      consoByBande.set(key, (consoByBande.get(key) || 0) + valeur);
-    }
-  }
-  return consoByBande;
 }
 
 router.get('/rapprochement', requirePermission('finance.read'), async (req, res) => {
@@ -548,13 +522,11 @@ router.get('/analytique', requirePermission('finance.read'), async (req, res) =>
       // Animaux encore dans la bande (les ventes payées et les morts en sont retirées).
       const effectifVivant = nombreActuel;
       // Animaux élevés jusqu'au bout (vendus ou encore présents) : base des coûts par sujet.
-      const effectifProduit = Math.max(0, nombreInitial - mortalite);
+      const { effectifProduit, coutFixe, coutAmortissement } = coutsFixesBande(b);
       const coutFixeParSujet = Number(b.cout_fixe_par_sujet || 0);
       const amortissementParSujet = Number(b.amortissement_par_sujet || 0);
       const coutFixeForfait = Number(b.cout_fixe_forfait || 0);
       const amortissementForfait = Number(b.amortissement_forfait || 0);
-      const coutFixe = coutFixeParSujet * effectifProduit + coutFixeForfait;
-      const coutAmortissement = amortissementParSujet * effectifProduit + amortissementForfait;
       const depenses = depensesManuelles + coutAliment;
       const coutTotal = depenses + coutFixe + coutAmortissement;
       const revenus = Number(revenusByBande.get(id) || 0);

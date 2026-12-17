@@ -58,6 +58,12 @@ Routes sous `/api/finance` (`routes/finance.js`).
   pas déduite automatiquement d'un historique incomplet. Les mouvements antidatés sont recalculés dans l'ordre
   chronologique, en tenant compte des inventaires ultérieurs.
 - La réalisation d'une tâche de prophylaxie et sa sortie de stock sont enregistrées dans la même transaction.
+- Les rapports PDF et Excel excluent les mouvements de trésorerie futurs ; les performances par bande comprennent
+  les consommations de stock et les coûts fixes. Le taux d'éclosion concerne les couvées non annulées dont l'éclosion
+  est saisie. Les valeurs de fertilité historiques ne peuvent pas être distinguées des valeurs supposées :
+  les rapports les indiquent comme non vérifiées.
+- Une tâche récurrente et sa prochaine occurrence sont enregistrées ensemble. L'annulation refuse de supprimer une
+  occurrence déjà modifiée ; les anciennes séries sans lien fiable nécessitent une vérification manuelle.
 - Le masquage des historiques de commandes et de stock conserve les données nécessaires aux calculs. Les mouvements
   financiers liés à une opération ne peuvent pas être modifiés ou supprimés directement dans Finance.
 - Le masquage de l'historique Finance concerne le journal et son export CSV, pas les calculs. Les administrateurs
@@ -74,6 +80,7 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
    transactionnelle du stock alimentaire et le rattrapage transactionnel des effectifs.
 6. `scripts/sql/add_archives_elevage_et_prophylaxie_atomique.sql` pour l'archivage des bandes et troupeaux et la
    prophylaxie transactionnelle. Le réexécuter en dernier si `add_mouvements_atomiques.sql` est réexécuté.
+7. `scripts/sql/add_taches_recurrentes_atomiques.sql` pour la fin et la réouverture sécurisées des tâches.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
 explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le

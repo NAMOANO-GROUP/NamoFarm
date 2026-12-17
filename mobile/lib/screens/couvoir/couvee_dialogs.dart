@@ -255,8 +255,16 @@ Future<void> showModifierCouvee(BuildContext context, Couvee c) async {
           TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Annuler')),
           FilledButton(
             onPressed: () {
-              if (code.text.trim().isEmpty || entier(oeufs.text) == null) {
+              final incub = entier(oeufs.text);
+              final n = entier(eclos.text);
+              final v = entier(viables.text);
+              if (code.text.trim().isEmpty || incub == null || incub < 0) {
                 _snack(context, 'Le code et le nombre d’œufs sont obligatoires.');
+                return;
+              }
+              if ((eclos.text.trim().isNotEmpty && (n == null || n < 0 || n > incub)) ||
+                  (viables.text.trim().isNotEmpty && (v == null || v < 0 || n == null || v > n))) {
+                _snack(context, 'Les nombres doivent respecter : 0 ≤ viables ≤ éclos ≤ œufs incubés.');
                 return;
               }
               Navigator.pop(dialogContext, true);

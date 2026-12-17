@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:namofarm/models/couvee.dart';
 import 'package:namofarm/providers/reproduction_provider.dart';
 import 'package:namofarm/screens/couvoir/couvee_detail_screen.dart';
+import 'package:namofarm/screens/couvoir/couvee_dialogs.dart';
 import 'package:namofarm/screens/reproduction_screen.dart';
 import 'package:namofarm/utils/couvoir.dart';
 import 'package:provider/provider.dart';
@@ -68,6 +69,22 @@ void _telephone(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('La modification refuse plus de poussins que d’œufs', (tester) async {
+    final c = _couvee('1', oeufs: 100, eclos: 80, viables: 70, statut: 'eclos');
+    final provider = _FakeRepro([c]);
+    await tester.pumpWidget(_app(Scaffold(body: Builder(builder: (context) => TextButton(
+      onPressed: () => showModifierCouvee(context, c),
+      child: const Text('Modifier'),
+    ))), provider));
+    await tester.tap(find.text('Modifier'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Poussins éclos'), '101');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pump();
+    expect(provider.majs, isEmpty);
+    expect(find.textContaining('viables ≤ éclos ≤ œufs incubés'), findsOneWidget);
+  });
+
   group('Logique du couvoir', () {
     test('durée selon l’espèce et calendrier des étapes', () {
       expect(incubationPour('Poule locale').jours, 21);

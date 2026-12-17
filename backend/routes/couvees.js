@@ -2,6 +2,7 @@ const express = require('express');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission } = require('../middleware/auth');
+const { statistiquesCouvees } = require('../services/statistiques_couvees');
 
 const router = express.Router();
 
@@ -44,8 +45,8 @@ function mapCouveeRow(row) {
     statut: row.statut || 'en_incubation',
     notes: row.notes || '',
     // Key hatchery KPIs.
-    tauxFertilite: pct(fertiles, incubes),
-    tauxEclosion: pct(eclos, fertiles != null ? fertiles : incubes),
+    tauxFertilite: null,
+    tauxEclosion: pct(eclos, incubes),
     tauxEclosionSurIncubes: pct(eclos, incubes),
     tauxViabilite: pct(viables, eclos),
     createdAt: row.created_at || null,
@@ -86,28 +87,21 @@ router.get('/stats', requirePermission('reproduction.read'), async (req, res) =>
     const result = await client.from('couvees').select('*').eq('company_id', companyId);
     if (result.error) {
       if (isMissingTableError(result.error)) {
-        return res.json({ totalCouvees: 0, totalIncubes: 0, totalFertiles: 0, totalEclos: 0, tauxFertiliteMoyen: null, tauxEclosionMoyen: null });
+        return res.json({ totalCouvees: 0, totalIncubes: 0, totalFertiles: null, totalEclos: 0, tauxFertiliteMoyen: null, tauxEclosionMoyen: null });
       }
       return res.status(500).json({ message: result.error.message });
     }
 
     const rows = result.data || [];
-    let totalIncubes = 0;
-    let totalFertiles = 0;
-    let totalEclos = 0;
-    for (const r of rows) {
-      totalIncubes += Number(r.nb_oeufs_incubes || 0);
-      totalFertiles += Number(r.nb_oeufs_fertiles || 0);
-      totalEclos += Number(r.nb_eclos || 0);
-    }
+    const { totalIncubes, totalEclos, tauxEclosion } = statistiquesCouvees(rows);
 
     return res.json({
       totalCouvees: rows.length,
       totalIncubes,
-      totalFertiles,
+      totalFertiles: null,
       totalEclos,
-      tauxFertiliteMoyen: pct(totalFertiles, totalIncubes),
-      tauxEclosionMoyen: pct(totalEclos, totalFertiles > 0 ? totalFertiles : totalIncubes),
+      tauxFertiliteMoyen: null,
+      tauxEclosionMoyen: tauxEclosion == null ? null : Number(tauxEclosion.toFixed(2)),
     });
   } catch (err) {
     return res.status(500).json({ message: err.message });
@@ -120,9 +114,9 @@ router.post('/', requirePermission('reproduction.create'), async (req, res) => {
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
     const code = (req.body.code || '').toString().trim();
-    const nbOeufsIncubes = num(req.body.nbOeufsIncubes);
+    const nbOeufsIncubes = req.body.nbOeufsIncubes == null ? null : num(req.body.nbOeufsIncubes);
     if (!code) return res.status(400).json({ message: 'Le code de la couvée est obligatoire' });
-    if (nbOeufsIncubes == null || nbOeufsIncubes < 0) return res.status(400).json({ message: "Nombre d'œufs incubés invalide" });
+    if (!Number.isInteger(nbOeufsIncubes) || nbOeufsIncubes < 0) return res.status(400).json({ message: "Nombre d'œufs incubés invalide" });
 
     const payload = {
       company_id: companyId,
@@ -162,16 +156,19 @@ router.put('/:id', requirePermission('reproduction.update'), async (req, res) =>
     if (req.body.bandeId !== undefined) updates.bande_id = req.body.bandeId || null;
     if (req.body.dateMiseIncubation !== undefined) updates.date_mise_incubation = req.body.dateMiseIncubation;
     if (req.body.nbOeufsIncubes !== undefined) {
-      const incubes = num(req.body.nbOeufsIncubes) || 0;
+      const incubes = req.body.nbOeufsIncubes == null ? null : num(req.body.nbOeufsIncubes);
+      if (!Number.isInteger(incubes) || incubes < 0) return res.status(400).json({ message: "Nombre d'œufs incubés invalide" });
       updates.nb_oeufs_incubes = incubes;
-      // Fertiles alignés sur les incubés (tous considérés fertiles).
-      updates.nb_oeufs_fertiles = incubes;
     }
     if (req.body.dateMirage !== undefined) updates.date_mirage = req.body.dateMirage || null;
-    if (req.body.nbOeufsFertiles !== undefined) updates.nb_oeufs_fertiles = num(req.body.nbOeufsFertiles);
     if (req.body.dateEclosion !== undefined) updates.date_eclosion = req.body.dateEclosion || null;
-    if (req.body.nbEclos !== undefined) updates.nb_eclos = num(req.body.nbEclos);
-    if (req.body.nbPoussinsViables !== undefined) updates.nb_poussins_viables = num(req.body.nbPoussinsViables);
+    for (const [input, column] of [['nbOeufsFertiles', 'nb_oeufs_fertiles'], ['nbEclos', 'nb_eclos'], ['nbPoussinsViables', 'nb_poussins_viables']]) {
+      if (req.body[input] === undefined) continue;
+      const value = req.body[input] === null ? null : num(req.body[input]);
+      if (value !== null && (!Number.isInteger(value) || value < 0)) return res.status(400).json({ message: 'Nombre de couvée invalide.' });
+      if (req.body[input] !== null && value === null) return res.status(400).json({ message: 'Nombre de couvée invalide.' });
+      updates[column] = value;
+    }
     if (req.body.notes !== undefined) updates.notes = (req.body.notes || '').toString();
     if (req.body.statut !== undefined) {
       const statut = (req.body.statut || '').toString().trim();
@@ -179,16 +176,33 @@ router.put('/:id', requirePermission('reproduction.update'), async (req, res) =>
       updates.statut = statut;
     }
 
-    const saved = await client
-      .from('couvees')
-      .update(updates)
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .maybeSingle();
+    const compteModifie = ['nb_oeufs_incubes', 'nb_oeufs_fertiles', 'nb_eclos', 'nb_poussins_viables'].some((key) => key in updates);
+    let avant = null;
+    if (compteModifie) {
+      const actuel = await client.from('couvees').select('*').eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+      if (actuel.error) return res.status(400).json({ message: actuel.error.message });
+      if (!actuel.data) return res.status(404).json({ message: 'Couvée non trouvée' });
+      avant = actuel.data;
+      const incubes = updates.nb_oeufs_incubes ?? avant.nb_oeufs_incubes;
+      const eclos = 'nb_eclos' in updates ? updates.nb_eclos : avant.nb_eclos;
+      const viables = 'nb_poussins_viables' in updates ? updates.nb_poussins_viables : avant.nb_poussins_viables;
+      if (('nb_oeufs_fertiles' in updates && updates.nb_oeufs_fertiles != null && updates.nb_oeufs_fertiles > incubes)
+          || (eclos != null && (!Number.isInteger(eclos) || eclos < 0 || eclos > incubes))
+          || (viables != null && (!Number.isInteger(viables) || viables < 0 || eclos == null || viables > eclos))) {
+        return res.status(400).json({ message: 'Les œufs fertiles et éclos ne peuvent pas dépasser les incubés ; les viables ne peuvent pas dépasser les éclos.' });
+      }
+    }
+
+    let query = client.from('couvees').update(updates).eq('company_id', companyId).eq('id', req.params.id);
+    if (avant) {
+      for (const key of ['nb_oeufs_incubes', 'nb_oeufs_fertiles', 'nb_eclos', 'nb_poussins_viables']) {
+        query = avant[key] == null ? query.is(key, null) : query.eq(key, avant[key]);
+      }
+    }
+    const saved = await query.select('*').maybeSingle();
 
     if (saved.error) return res.status(400).json({ message: saved.error.message });
-    if (!saved.data) return res.status(404).json({ message: 'Couvée non trouvée' });
+    if (!saved.data) return res.status(avant ? 409 : 404).json({ message: avant ? 'La couvée a changé. Actualisez puis réessayez.' : 'Couvée non trouvée' });
     return res.json(mapCouveeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

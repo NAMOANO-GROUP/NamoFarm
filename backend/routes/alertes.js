@@ -11,6 +11,13 @@ const PROGRESSIONS = ['a_faire', 'en_cours'];
 
 const router = express.Router();
 
+function erreurTacheAtomique(res, error) {
+  if (error.code === 'PGRST202') {
+    return res.status(503).json({ message: 'Exécutez add_taches_recurrentes_atomiques.sql dans Supabase.' });
+  }
+  return res.status(error.code === '40001' ? 409 : 500).json({ message: error.message });
+}
+
 function csvEscape(value) {
   const raw = value == null ? '' : String(value);
   return `"${raw.replace(/"/g, '""')}"`;
@@ -565,30 +572,11 @@ router.put('/:id/rouvrir', requirePermission('alertes.mark_done'), async (req, r
       return res.json({ ...mapAlerteRow(original.data), statut: 'active', archiveSupprimee: true });
     }
 
-    // Annulation d'une tâche périodique : on retire d'abord l'occurrence créée par /fait,
-    // uniquement si c'est bien la sienne (même titre et même récurrence, encore active).
-    const prochaineId = (req.body.prochaineId || '').toString();
-    if (prochaineId) {
-      const removed = await api
-        .from('alertes')
-        .delete()
-        .eq('company_id', companyId)
-        .eq('id', prochaineId)
-        .eq('automatique', false)
-        .eq('statut', 'active')
-        .eq('titre', original.data.titre)
-        .eq('recurrence', original.data.recurrence || 'aucune');
-      if (removed.error) return res.status(400).json({ message: removed.error.message });
-    }
-
-    const reopened = await api
-      .from('alertes')
-      .update({ statut: 'active', updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .single();
-    if (reopened.error) return res.status(400).json({ message: reopened.error.message });
+    const reopened = await api.rpc('rouvrir_alerte_atomique', {
+      p_company_id: companyId, p_alerte_id: req.params.id,
+      p_prochaine_id: req.body.prochaineId || null,
+    });
+    if (reopened.error) return erreurTacheAtomique(res, reopened.error);
     return res.json(mapAlerteRow(reopened.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -671,57 +659,27 @@ router.put('/:id/fait', requirePermission('alertes.mark_done'), async (req, res)
       return res.json({ id: req.params.id, source: 'automatique', archive: mapAlerteRow(archive.data) });
     }
 
-    const updated = await api
-      .from('alertes')
-      .update({ statut: 'faite', updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .maybeSingle();
-
-    if (updated.error) return res.status(400).json({ message: updated.error.message });
-    if (!updated.data) return res.status(404).json({ message: 'Alerte non trouvée' });
-
-    // Tâche périodique : on recrée automatiquement la prochaine occurrence (comme Outlook/Teams).
-    let prochaineId = null;
-    const recurrence = (updated.data.recurrence || 'aucune').toString();
+    const original = await api.from('alertes').select('*').eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+    if (original.error) return res.status(400).json({ message: original.error.message });
+    if (!original.data) return res.status(404).json({ message: 'Alerte non trouvée' });
+    const recurrence = (original.data.recurrence || 'aucune').toString();
+    let prochaineData = null;
     if (recurrence !== 'aucune') {
-      const prochaine = nextEcheance(updated.data.date_echeance, recurrence, updated.data.recurrence_config || {});
-      if (prochaine) {
-        // On conserve la durée (fin - début) pour la prochaine occurrence.
-        let prochaineFin = null;
-        if (updated.data.date_fin) {
-          const duree = new Date(updated.data.date_fin).getTime() - new Date(updated.data.date_echeance).getTime();
-          if (!Number.isNaN(duree) && duree > 0) {
-            prochaineFin = new Date(prochaine.getTime() + duree).toISOString();
-          }
-        }
-        const next = await writeWithOptionalColumns((p) => api.from('alertes').insert(p).select('id').single(), {
-          company_id: companyId,
-          titre: updated.data.titre,
-          message: updated.data.message,
-          type: updated.data.type,
-          date_echeance: prochaine.toISOString(),
-          date_fin: prochaineFin,
-          toute_journee: updated.data.toute_journee === true,
-          bande_id: updated.data.bande_id || null,
-          statut: 'active',
-          recurrence,
-          recurrence_config: updated.data.recurrence_config || {},
-          priorite: updated.data.priorite || 'moyenne',
-          source: updated.data.source || 'todo',
-          automatique: false,
-          assigne_a: updated.data.assigne_a || '',
-          checklist: resetChecklist(updated.data.checklist),
-          progression: 'a_faire',
-          updated_at: new Date().toISOString(),
-        }, PLANNER_COLUMNS);
-        prochaineId = next.data?.id || null;
+      const prochaine = nextEcheance(original.data.date_echeance, recurrence, original.data.recurrence_config || {});
+      if (!prochaine) return res.status(400).json({ message: 'Impossible de calculer la prochaine occurrence.' });
+      let prochaineFin = null;
+      if (original.data.date_fin) {
+        const duree = new Date(original.data.date_fin).getTime() - new Date(original.data.date_echeance).getTime();
+        if (!Number.isNaN(duree) && duree > 0) prochaineFin = new Date(prochaine.getTime() + duree).toISOString();
       }
+      prochaineData = { date_echeance: prochaine.toISOString(), date_fin: prochaineFin, checklist: resetChecklist(original.data.checklist) };
     }
-
-    // prochaineId permet à l'application d'annuler proprement (rouvrir + supprimer l'occurrence créée).
-    return res.json({ ...mapAlerteRow(updated.data), prochaineId });
+    const updated = await api.rpc('terminer_alerte_atomique', {
+      p_company_id: companyId, p_alerte_id: req.params.id,
+      p_updated_at: original.data.updated_at, p_prochaine: prochaineData,
+    });
+    if (updated.error) return erreurTacheAtomique(res, updated.error);
+    return res.json({ ...mapAlerteRow(updated.data.alerte), prochaineId: updated.data.prochaineId, alreadyDone: updated.data.alreadyDone });
   } catch (err) {
     return res.status(400).json({ message: err.message });
   }

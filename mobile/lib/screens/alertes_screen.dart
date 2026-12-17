@@ -83,7 +83,7 @@ class _AlertesScreenState extends State<AlertesScreen> {
     final recurrente = a.recurrence != 'aucune' && a.recurrence.isNotEmpty;
     showCrmSnack(
       context,
-      !res.ok ? 'Mise à jour impossible' : (recurrente ? 'Tâche terminée · prochaine occurrence planifiée' : 'Tâche terminée 🎉'),
+      !res.ok ? (provider.erreurAction ?? 'Mise à jour impossible') : (recurrente ? 'Tâche terminée · prochaine occurrence planifiée' : 'Tâche terminée 🎉'),
       action: res.ok
           ? SnackBarAction(
               label: 'Annuler',
@@ -268,6 +268,11 @@ class _AlertesScreenState extends State<AlertesScreen> {
             children: [
               _toolbar(ouvertes, me),
               if (loading) const LinearProgressIndicator(minHeight: 2),
+              if (provider.erreursChargement.isNotEmpty)
+                MaterialBanner(
+                  content: Text('Chargement incomplet : ${provider.erreursChargement.join(' • ')}'),
+                  actions: [TextButton(onPressed: provider.chargerTout, child: const Text('Réessayer'))],
+                ),
               Expanded(
                 child: switch (_vue) {
                   _Vue.liste => _liste(visibles, terminees, ouvertes.isEmpty && terminees.isEmpty),

@@ -202,6 +202,7 @@ class _TableauDeBordScreenState extends State<TableauDeBordScreen> {
     List<Bande> bandes = const [];
     List<Alerte> taches = const [];
     List<Alerte> automatiques = const [];
+    List<String> erreursAlertes = const [];
     try {
       bandes = context.watch<BandesProvider>().bandesActives;
     } on ProviderNotFoundException {
@@ -220,6 +221,7 @@ class _TableauDeBordScreenState extends State<TableauDeBordScreen> {
       final a = context.watch<AlertesProvider>();
       taches = a.alertes;
       automatiques = a.alertesAutomatiques;
+      erreursAlertes = a.erreursActuelles;
     } on ProviderNotFoundException {
       // Idem.
     }
@@ -242,7 +244,17 @@ class _TableauDeBordScreenState extends State<TableauDeBordScreen> {
     Widget bloc(BlocTdb b) {
       switch (b) {
         case BlocTdb.aujourdhui:
-          return AujourdhuiBloc(elements: elements, onOuvrir: (e) => _ouvrirElement(e, bandes));
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (erreursAlertes.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('Alertes incomplètes : ${erreursAlertes.join(' • ')}', style: const TextStyle(color: Colors.red)),
+                ),
+              AujourdhuiBloc(elements: elements, onOuvrir: (e) => _ouvrirElement(e, bandes)),
+            ],
+          );
         case BlocTdb.indicateurs:
           return IndicateursBloc(
             periode: _periode,

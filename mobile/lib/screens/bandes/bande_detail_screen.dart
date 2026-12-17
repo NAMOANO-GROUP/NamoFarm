@@ -323,7 +323,7 @@ class _TachesView extends StatelessWidget {
     if (!context.mounted) return;
     showCrmSnack(
       context,
-      res.ok ? 'Tâche terminée 🎉' : 'Mise à jour impossible',
+      res.ok ? 'Tâche terminée 🎉' : (provider.erreurAction ?? 'Mise à jour impossible'),
       action: res.ok ? SnackBarAction(label: 'Annuler', onPressed: () => provider.rouvrir(a, prochaineId: res.prochaineId)) : null,
     );
   }
@@ -347,6 +347,11 @@ class _TachesView extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        if (provider.erreursTaches.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text('Tâches incomplètes : ${provider.erreursTaches.join(' • ')}', style: const TextStyle(color: Colors.red)),
+          ),
         Row(
           children: [
             Expanded(

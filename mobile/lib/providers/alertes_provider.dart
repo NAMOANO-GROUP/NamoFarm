@@ -12,6 +12,8 @@ class AlertesProvider with ChangeNotifier {
   Set<String> _dismissedAutoAlertKeys = {};
   bool _isLoading = false;
   String _todoPeriod = 'all';
+  final Map<String, String> _erreursChargement = {};
+  String? _erreurAction;
 
   static const String _dismissedAutoAlertPrefsKey = 'alertes.dismissedAutoDaily';
 
@@ -21,36 +23,50 @@ class AlertesProvider with ChangeNotifier {
   List<Alerte> get historiqueAlertesAutomatiques => _historiqueAlertesAutomatiques;
   bool get isLoading => _isLoading;
   String get todoPeriod => _todoPeriod;
+  List<String> get erreursChargement => _erreursChargement.values.toList();
+  List<String> get erreursActuelles => [
+        if (_erreursChargement['actives'] case final String erreur) erreur,
+        if (_erreursChargement['automatiques'] case final String erreur) erreur,
+      ];
+  List<String> get erreursTaches => [
+        if (_erreursChargement['actives'] case final String erreur) erreur,
+        if (_erreursChargement['historique'] case final String erreur) erreur,
+      ];
+  String? get erreurAction => _erreurAction;
 
   Future<void> chargerAlertes({String? period}) async {
-    await _loadDismissedAutoAlerts();
     _isLoading = true;
     if (period != null) {
       _todoPeriod = period;
     }
     notifyListeners();
     try {
+      await _loadDismissedAutoAlerts();
       final data = await ApiService.getAlertesActives(period: _todoPeriod);
       _alertes = data.map((json) => Alerte.fromJson(json)).toList();
+      _erreursChargement.remove('actives');
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreursChargement['actives'] = 'Tâches actives : ${e.toString().replaceFirst('Exception: ', '')}';
     }
     _isLoading = false;
     notifyListeners();
   }
 
   Future<void> chargerAlertesAutomatiques() async {
-    await _loadDismissedAutoAlerts();
     _isLoading = true;
     notifyListeners();
     try {
+      await _loadDismissedAutoAlerts();
       final data = await ApiService.getAlertesAutomatiques();
       _automatiquesBrutes = data.map((json) => Alerte.fromJson(json)).toList();
       _alertesAutomatiques = _automatiquesBrutes
           .where((a) => !_dismissedAutoAlertKeys.contains(_dismissKeyForToday(a.id)))
           .toList();
+      _erreursChargement.remove('automatiques');
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreursChargement['automatiques'] = 'Alertes automatiques : ${e.toString().replaceFirst('Exception: ', '')}';
     }
     _isLoading = false;
     notifyListeners();
@@ -62,8 +78,10 @@ class AlertesProvider with ChangeNotifier {
     try {
       final data = await ApiService.getHistoriqueAlertes();
       _historiqueAlertes = data.map((json) => Alerte.fromJson(json)).toList();
+      _erreursChargement.remove('historique');
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreursChargement['historique'] = 'Historique des tâches : ${e.toString().replaceFirst('Exception: ', '')}';
     }
     _isLoading = false;
     notifyListeners();
@@ -75,8 +93,10 @@ class AlertesProvider with ChangeNotifier {
     try {
       final data = await ApiService.getHistoriqueAlertesAutomatiques();
       _historiqueAlertesAutomatiques = data.map((json) => Alerte.fromJson(json)).toList();
+      _erreursChargement.remove('historiqueAuto');
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreursChargement['historiqueAuto'] = 'Historique des alertes : ${e.toString().replaceFirst('Exception: ', '')}';
     }
     _isLoading = false;
     notifyListeners();
@@ -210,6 +230,7 @@ class AlertesProvider with ChangeNotifier {
   /// Termine une tâche. Renvoie (ok, id de l'occurrence suivante créée pour une tâche périodique).
   Future<({bool ok, String? prochaineId})> terminer(Alerte a) async {
     if (!a.modifiable) return (ok: await marquerFaite(a), prochaineId: null);
+    _erreurAction = null;
     _alertes = _alertes.where((x) => x.id != a.id).toList();
     _historiqueAlertes = [a.copyWith(statut: 'faite'), ..._historiqueAlertes];
     notifyListeners();
@@ -219,6 +240,7 @@ class AlertesProvider with ChangeNotifier {
       return (ok: true, prochaineId: res['prochaineId']?.toString());
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreurAction = e.toString().replaceFirst('Exception: ', '');
       await Future.wait([chargerAlertes(), chargerHistoriqueAlertes()]);
       return (ok: false, prochaineId: null);
     }
@@ -229,10 +251,12 @@ class AlertesProvider with ChangeNotifier {
     if (a.id == null) return false;
     if (a.automatique) return _rouvrirAutomatique(a);
     var ok = true;
+    _erreurAction = null;
     try {
       await ApiService.rouvrirAlerte(a.id!, prochaineId: prochaineId);
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreurAction = e.toString().replaceFirst('Exception: ', '');
       ok = false;
     }
     await Future.wait([chargerAlertes(), chargerHistoriqueAlertes()]);

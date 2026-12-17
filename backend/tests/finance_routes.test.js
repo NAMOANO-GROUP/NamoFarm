@@ -276,8 +276,8 @@ test('le rapport distingue chiffre d’affaires payé et entrées de trésorerie
     { id: '3', company_id: 'company', statut: 'annulee', montant_total: 300 },
   ];
   tables.tresorerie_mouvements = [
-    { id: '1', company_id: 'company', nature: 'entree', montant: 150 },
-    { id: '2', company_id: 'company', nature: 'sortie', montant: 20 },
+    { id: '1', company_id: 'company', nature: 'entree', montant: 150, date_mouvement: '2020-01-01' },
+    { id: '2', company_id: 'company', nature: 'sortie', montant: 20, date_mouvement: '2020-01-01' },
   ];
   const res = await request('/reports/global.xlsx');
   assert.equal(res.status, 200);
@@ -287,6 +287,38 @@ test('le rapport distingue chiffre d’affaires payé et entrées de trésorerie
   assert.equal(sheet.getCell('B2').value, 100);
   assert.equal(sheet.getCell('B3').value, 150);
   assert.equal(sheet.getCell('B5').value, 80);
+});
+
+test('rapport : coûts de bande, opérations futures et taux de couvoir', async () => {
+  tables.bandes[0] = {
+    id: 'b1', company_id: 'company', nom: 'Bande', nombre_initial: 10, nombre_actuel: 9,
+    mortalite_totale: 1, cout_fixe_par_sujet: 2, amortissement_par_sujet: 1,
+    cout_fixe_forfait: 3, amortissement_forfait: 4,
+  };
+  tables.commandes[0].statut = 'payee';
+  tables.commandes[0].montant_total = 100;
+  tables.tresorerie_mouvements = [
+    { id: '1', company_id: 'company', nature: 'sortie', montant: 10, date_mouvement: '2020-01-01', reference_type: 'Bande', reference_id: 'b1' },
+    { id: '2', company_id: 'company', nature: 'sortie', montant: 500, date_mouvement: '2999-01-01', reference_type: 'Bande', reference_id: 'b1' },
+  ];
+  tables.stocks[0].mouvements.push({ type: 'sortie', quantite: 5, coutUnitaire: 2, bandeId: 'b1', date: '2020-01-01' });
+  tables.couvees = [
+    { id: '1', company_id: 'company', statut: 'eclos', nb_oeufs_incubes: 100, nb_eclos: 80 },
+    { id: '2', company_id: 'company', statut: 'en_incubation', nb_oeufs_incubes: 100, nb_eclos: null },
+    { id: '3', company_id: 'company', statut: 'annule', nb_oeufs_incubes: 100, nb_eclos: 30 },
+  ];
+  const res = await request('/reports/global.xlsx');
+  assert.equal(res.status, 200);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(await res.arrayBuffer()));
+  const sheet = workbook.getWorksheet('Synthèse');
+  assert.equal(sheet.getCell('B4').value, 10);
+  assert.equal(sheet.getCell('B5').value, 90);
+  assert.equal(sheet.getCell('B17').value, 'Non vérifié');
+  assert.equal(sheet.getCell('B18').value, 80);
+  const band = workbook.getWorksheet('Performance bandes');
+  assert.equal(band.getCell('D2').value, 54);
+  assert.equal(band.getCell('E2').value, 46);
 });
 
 test('analytique utilise la dernière pesée et conserve un effectif produit nul', async () => {
