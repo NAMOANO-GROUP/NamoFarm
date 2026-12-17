@@ -54,6 +54,10 @@ class _CheptelScreenState extends State<CheptelScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
                 children: [
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Troupeaux archivés')),
+                  ),
                   if (provider.lastError != null && provider.lastError!.isNotEmpty)
                     Card(
                       color: Colors.red.withValues(alpha: 0.12),
@@ -62,6 +66,10 @@ class _CheptelScreenState extends State<CheptelScreen> {
                         child: Text(provider.lastError!, style: const TextStyle(color: Colors.red)),
                       ),
                     ),
+                  if (cheptels.isNotEmpty || provider.archives.isNotEmpty) ...[
+                    _Resume(resumeCheptel(cheptels, archives: provider.archives)),
+                    const SizedBox(height: 12),
+                  ],
                   if (cheptels.isEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 40),
@@ -75,14 +83,48 @@ class _CheptelScreenState extends State<CheptelScreen> {
                       ),
                     )
                   else ...[
-                    _Resume(resumeCheptel(cheptels)),
-                    const SizedBox(height: 12),
                     for (final c in cheptels) _TroupeauCarte(c, onOpen: () => _ouvrir(c)),
                   ],
                 ],
               ),
             ),
     );
+  }
+
+  Future<void> _afficherArchives() async {
+    final provider = context.read<CheptelProvider>();
+    final archives = provider.archives;
+    final troupeau = await showDialog<Cheptel>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Troupeaux archivés'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: archives.isEmpty
+              ? const Text('Aucun troupeau archivé.')
+              : ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final item in archives)
+                      ListTile(
+                        title: Text(item.nom),
+                        trailing: TextButton(
+                          onPressed: item.id == null ? null : () => Navigator.pop(ctx, item),
+                          child: const Text('Rétablir'),
+                        ),
+                      ),
+                  ],
+                ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+      ),
+    );
+    if (troupeau == null || troupeau.id == null || !mounted) return;
+    final ok = await provider.retablirCheptel(troupeau.id!);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok ? 'Troupeau rétabli' : (provider.lastError ?? 'Rétablissement impossible')),
+    ));
   }
 }
 

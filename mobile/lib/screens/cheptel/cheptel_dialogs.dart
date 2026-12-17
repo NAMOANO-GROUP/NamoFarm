@@ -109,28 +109,27 @@ Future<bool> showTroupeauForm(BuildContext context, {Cheptel? cheptel}) async {
   return done;
 }
 
-/// Suppression d'un troupeau après confirmation. Renvoie true si supprimé.
-Future<bool> confirmerSuppressionTroupeau(BuildContext context, Cheptel c) async {
+Future<bool> confirmerArchivageTroupeau(BuildContext context, Cheptel c) async {
   if (c.id == null) return false;
   final provider = context.read<CheptelProvider>();
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('Supprimer le troupeau ?'),
-      content: Text('« ${c.nom} » et tout son historique seront supprimés. Cette action est irréversible.'),
+      title: const Text('Archiver le troupeau ?'),
+      content: Text('« ${c.nom} » sera masqué des troupeaux actifs. Son historique et les mouvements financiers seront conservés. Seul un troupeau sans animaux peut être archivé.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: Colors.red),
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Supprimer'),
+          child: const Text('Archiver'),
         ),
       ],
     ),
   );
   if (ok != true) return false;
-  final done = await provider.supprimerCheptel(c.id!);
-  if (context.mounted) _snack(context, done ? 'Troupeau supprimé' : 'Suppression impossible');
+  final done = await provider.archiverCheptel(c.id!);
+  if (context.mounted) _snack(context, done ? 'Troupeau archivé' : (provider.lastError ?? 'Archivage impossible'));
   return done;
 }
 

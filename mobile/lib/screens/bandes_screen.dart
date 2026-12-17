@@ -135,6 +135,9 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
         if (provider.isLoading && provider.bandesActives.isEmpty) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (provider.erreurActives != null) {
+          return Center(child: Text('Impossible de charger les bandes : ${provider.erreurActives}'));
+        }
         if (provider.bandesActives.isEmpty) {
           return EmptyState(
             icon: Icons.egg_outlined,
@@ -182,11 +185,22 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
         if (provider.isLoading && provider.bandesHistorique.isEmpty) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (provider.erreurHistorique != null) {
+          return Center(child: Text('Impossible de charger l’historique : ${provider.erreurHistorique}'));
+        }
         if (provider.bandesHistorique.isEmpty) {
-          return const EmptyState(
-            icon: Icons.history,
-            title: 'Aucune bande dans l’historique',
-            subtitle: 'Les bandes fermées apparaîtront ici avec leurs résultats.',
+          return Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Bandes archivées')),
+              ),
+              const Expanded(child: EmptyState(
+                icon: Icons.history,
+                title: 'Aucune bande dans l’historique',
+                subtitle: 'Les bandes fermées apparaîtront ici avec leurs résultats.',
+              )),
+            ],
           );
         }
         final isAdmin = context.watch<AuthProvider>().isAdmin;
@@ -195,14 +209,19 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
           children: [
             Align(
               alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                onPressed: () => exportCsvToClipboard(
-                  context,
-                  loader: ApiService.exportBandesHistoriqueCsv,
-                  label: 'Historique bandes',
-                ),
-                icon: const Icon(Icons.download_outlined),
-                label: const Text('Exporter CSV'),
+              child: Wrap(
+                children: [
+                  TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Bandes archivées')),
+                  OutlinedButton.icon(
+                    onPressed: () => exportCsvToClipboard(
+                      context,
+                      loader: ApiService.exportBandesHistoriqueCsv,
+                      label: 'Historique bandes',
+                    ),
+                    icon: const Icon(Icons.download_outlined),
+                    label: const Text('Exporter CSV'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 8),
@@ -213,7 +232,7 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
                 onOpen: () => _ouvrir(b),
                 menuItems: [
                   const PopupMenuItem(value: 'edit', child: Text('Modifier')),
-                  if (isAdmin) const PopupMenuItem(value: 'delete', child: Text('Supprimer', style: TextStyle(color: Colors.redAccent))),
+                  if (isAdmin) const PopupMenuItem(value: 'delete', child: Text('Archiver')),
                 ],
                 onMenu: (v) {
                   if (v == 'edit') _showModifierBandeDialog(b);
@@ -311,29 +330,73 @@ class _BandesScreenState extends State<BandesScreen> with SingleTickerProviderSt
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Supprimer la bande fermée ?'),
-        content: Text('Cette action est irréversible. Supprimer définitivement "${bande.nom}" de l\'historique ?'),
+        title: const Text('Archiver la bande fermée ?'),
+        content: Text('« ${bande.nom} » sera masquée de l’historique. Son suivi et ses résultats financiers seront conservés et elle pourra être rétablie.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              final ok = await context.read<BandesProvider>().supprimerBande(bande.id ?? '');
+              final ok = await context.read<BandesProvider>().archiverBande(bande.id ?? '');
               if (!mounted) return;
               final provider = context.read<BandesProvider>();
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text(ok ? 'Bande supprimée' : 'Erreur suppression: ${provider.lastError ?? 'cause inconnue'}'),
+                  content: Text(ok ? 'Bande archivée' : 'Archivage impossible : ${provider.lastError ?? 'cause inconnue'}'),
                   backgroundColor: ok ? Colors.green : Colors.red,
                 ),
               );
             },
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Supprimer', style: TextStyle(color: Colors.white)),
+            child: const Text('Archiver', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _afficherArchives() async {
+    final provider = context.read<BandesProvider>();
+    try {
+      final archives = await provider.chargerArchives();
+      if (!mounted) return;
+      final bande = await showDialog<Bande>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Bandes archivées'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: archives.isEmpty
+                ? const Text('Aucune bande archivée.')
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in archives)
+                        ListTile(
+                          title: Text(item.nom),
+                          trailing: TextButton(
+                            onPressed: item.id == null ? null : () => Navigator.pop(ctx, item),
+                            child: const Text('Rétablir'),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+        ),
+      );
+      if (bande == null || bande.id == null || !mounted) return;
+      final ok = await provider.retablirBande(bande.id!);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? 'Bande rétablie' : (provider.lastError ?? 'Rétablissement impossible')),
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Impossible de charger les archives : ${e.toString().replaceFirst('Exception: ', '')}'),
+      ));
+    }
   }
 
   // Protocole dont le type correspond au type de volaille, sinon un protocole "tous types".

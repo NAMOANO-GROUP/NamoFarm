@@ -1,6 +1,7 @@
 const express = require('express');
 const { chargerReferences, dureesParType } = require('../config/default_references');
 const crypto = require('crypto');
+const { recalculerQuantite, historiqueStockCoherent, messageInventaire } = require('../services/stock_inventaire');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requireRole, requirePermission, hasPermission } = require('../middleware/auth');
@@ -246,12 +247,19 @@ async function getBandeOr404(api, companyId, id, res) {
   return result.data;
 }
 
+function erreurLectureBandes(res, error) {
+  if (['42703', 'PGRST204'].includes(error.code) && error.message?.includes('est_archive')) {
+    return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+  }
+  return res.status(500).json({ message: error.message });
+}
+
 router.get('/actives', requirePermission('bandes.read'), async (req, res) => {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'ouverte').order('date_ouverture', { ascending: false });
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'ouverte').eq('est_archive', false).order('date_ouverture', { ascending: false });
+    if (result.error) return erreurLectureBandes(res, result.error);
     return res.json((result.data || []).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
@@ -262,8 +270,8 @@ router.get('/historique', requirePermission('bandes.read'), async (req, res) => 
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
-    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'fermee').order('date_fermeture', { ascending: false });
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('statut', 'fermee').eq('est_archive', false).order('date_fermeture', { ascending: false });
+    if (result.error) return erreurLectureBandes(res, result.error);
     return res.json((result.data || []).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
@@ -279,9 +287,10 @@ router.get('/historique/export.csv', requirePermission('bandes.read'), async (re
       .select('*')
       .eq('company_id', companyId)
       .eq('statut', 'fermee')
+      .eq('est_archive', false)
       .order('date_fermeture', { ascending: false });
 
-    if (result.error) return res.status(500).json({ message: result.error.message });
+    if (result.error) return erreurLectureBandes(res, result.error);
 
     const header = [
       'id',
@@ -318,6 +327,18 @@ router.get('/historique/export.csv', requirePermission('bandes.read'), async (re
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="bandes_historique_${new Date().toISOString().slice(0, 10)}.csv"`);
     return res.status(200).send('\uFEFF' + csv);
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/archives', requirePermission('bandes.read'), async (req, res) => {
+  try {
+    const api = getAdminClient();
+    const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+    const result = await api.from('bandes').select('*').eq('company_id', companyId).eq('est_archive', true).order('date_fermeture', { ascending: false });
+    if (result.error) return erreurLectureBandes(res, result.error);
+    return res.json((result.data || []).map(mapBandeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -618,6 +639,7 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
     if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
     if (!stockRes.data) return res.status(404).json({ message: 'Type d\'alimentation non trouvé en stock' });
     if (stockRes.data.est_archive) return res.status(409).json({ message: 'Le stock alimentaire sélectionné est archivé.' });
+    if (!historiqueStockCoherent(stockRes.data, toArray(stockRes.data.mouvements))) return res.status(409).json({ message: messageInventaire });
     if (stockRes.data.categorie !== 'aliment') return res.status(400).json({ message: 'Le stock sélectionné pour l\'alimentation doit être de catégorie aliment' });
     if (Number(stockRes.data.quantite_actuelle || 0) < alimentationKg) return res.status(400).json({ message: 'Stock insuffisant pour l\'alimentation sélectionnée' });
 
@@ -660,7 +682,7 @@ router.post('/:id/suivi', requirePermission('bandes.suivi.create'), async (req, 
       p_suivi_apres: suivis, p_nombre_apres: newNombreActuel, p_mortalite_apres: newMortalite,
       p_stock_id: stockRes.data.id, p_stock_quantite_avant: stockRes.data.quantite_actuelle,
       p_stock_mouvements_avant: stockRes.data.mouvements,
-      p_stock_quantite_apres: Number(stockRes.data.quantite_actuelle) - alimentationKg,
+      p_stock_quantite_apres: recalculerQuantite(stockMouvements),
       p_stock_mouvements_apres: stockMouvements,
     });
     if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL de correction du suivi dans Supabase.' });
@@ -701,6 +723,10 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
     if (newStockRes.error) return res.status(400).json({ message: newStockRes.error.message });
     if (!newStockRes.data) return res.status(404).json({ message: 'Le nouveau stock alimentaire est introuvable' });
     if (newStockRes.data.est_archive) return res.status(409).json({ message: 'Le stock sélectionné est archivé.' });
+    if (!historiqueStockCoherent(oldStockRes.data, toArray(oldStockRes.data.mouvements))
+        || !historiqueStockCoherent(newStockRes.data, toArray(newStockRes.data.mouvements))) {
+      return res.status(409).json({ message: messageInventaire });
+    }
     if (newStockRes.data.categorie !== 'aliment') {
       return res.status(400).json({ message: 'Le stock sélectionné doit être de catégorie aliment' });
     }
@@ -738,11 +764,12 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
     if (oldStockId !== alimentationStockId && Number(newStockRes.data.quantite_actuelle || 0) < alimentationKg) {
       return res.status(400).json({ message: 'Stock insuffisant pour corriger ce relevé' });
     }
-    const oldQuantity = Number(oldStockRes.data.quantite_actuelle || 0);
-    const targetQuantity = Number(newStockRes.data.quantite_actuelle || 0);
     if (oldStockId !== alimentationStockId) {
       oldMovements.splice(candidates[0].index, 1);
       targetMovements.push(movedStockEntry);
+    }
+    if (recalculerQuantite(oldMovements) < 0 || recalculerQuantite(targetMovements) < 0) {
+      return res.status(400).json({ message: 'Stock d’aliment insuffisant pour cette correction' });
     }
     suivis[suiviIndex] = suivi;
     const saved = await api.rpc('corriger_alimentation_bande_atomique', {
@@ -750,10 +777,10 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
       p_suivi_avant: bandeRow.suivi_journalier, p_suivi_apres: suivis,
       p_ancien_id: oldStockId, p_ancien_quantite_avant: oldStockRes.data.quantite_actuelle,
       p_ancien_mouvements_avant: oldStockRes.data.mouvements,
-      p_ancien_quantite_apres: oldQuantity + alimentationKg, p_ancien_mouvements_apres: oldMovements,
+      p_ancien_quantite_apres: recalculerQuantite(oldMovements), p_ancien_mouvements_apres: oldMovements,
       p_nouveau_id: alimentationStockId, p_nouveau_quantite_avant: newStockRes.data.quantite_actuelle,
       p_nouveau_mouvements_avant: newStockRes.data.mouvements, p_nouveau_prix_avant: newStockRes.data.prix_unitaire ?? null,
-      p_nouveau_quantite_apres: targetQuantity - alimentationKg, p_nouveau_mouvements_apres: targetMovements,
+      p_nouveau_quantite_apres: recalculerQuantite(targetMovements), p_nouveau_mouvements_apres: targetMovements,
     });
     if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez le script SQL add_archivage_stocks_et_correction_aliment.sql dans Supabase.' });
     if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
@@ -809,6 +836,7 @@ async function majSaisieSuivi(req, res, suppression) {
     }
     const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', avant.alimentationStockId).maybeSingle();
     if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
+    if (stockRes.data && !historiqueStockCoherent(stockRes.data, toArray(stockRes.data.mouvements))) return res.status(409).json({ message: messageInventaire });
     const mouvements = toArray(stockRes.data?.mouvements).map((m) => ({ ...m }));
     const mi = stockRes.data ? trouverMouvementAliment(mouvements, avant, bande._id) : -1;
     if (mi < 0) {
@@ -822,9 +850,11 @@ async function majSaisieSuivi(req, res, suppression) {
       } else {
         mouvements[mi] = { ...mouvements[mi], suiviId: avant._id, quantite: kgApres, date: apres.date };
       }
+      const quantiteApres = recalculerQuantite(mouvements);
+      if (quantiteApres < 0) return res.status(400).json({ message: 'Stock d’aliment insuffisant pour cette correction' });
       stockAvant = stockRes.data;
       stockApres = {
-        quantite_actuelle: quantite - delta,
+        quantite_actuelle: quantiteApres,
         mouvements,
       };
     }
@@ -1195,8 +1225,15 @@ router.post('/:id/evenements-previsionnels', requirePermission('bandes.events.ma
       statut: 'planifie',
     }];
 
-    const saved = await api.from('bandes').update({ evenements_previsionnels: events, updated_at: new Date().toISOString() }).eq('company_id', companyId).eq('id', bande._id).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await api.rpc('enregistrer_evenements_bande_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_evenements_avant: bandeRow.evenements_previsionnels, p_evenements_apres: events,
+      p_stock_id: null, p_quantite_avant: null, p_mouvements_avant: null, p_prix_avant: null,
+      p_quantite_apres: null, p_mouvements_apres: null,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -1211,7 +1248,7 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
     if (!bandeRow) return undefined;
     const bande = mapBandeRow(bandeRow);
 
-    const events = [...bande.evenementsPrevisionnels];
+    const events = bande.evenementsPrevisionnels.map((e) => ({ ...e }));
     const idx = events.findIndex((e) => String(e._id) === String(req.params.eventId));
     if (idx === -1) return res.status(404).json({ message: 'Événement non trouvé dans cette bande' });
     if (events[idx].statut === 'termine') return res.status(400).json({ message: 'Cet événement est déjà marqué comme terminé' });
@@ -1220,15 +1257,18 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
     const consommationType = (req.body.prophylaxieType || events[idx].prophylaxieType || '').toString().trim();
     const consommationQuantite = Number(req.body.prophylaxieQuantite ?? events[idx].prophylaxieQuantite ?? 0);
 
-    if (Number.isNaN(consommationQuantite) || consommationQuantite < 0) return res.status(400).json({ message: 'Quantité prophylaxie invalide' });
+    if (!Number.isFinite(consommationQuantite) || consommationQuantite < 0) return res.status(400).json({ message: 'Quantité prophylaxie invalide' });
     if (consommationStockId && consommationQuantite <= 0) return res.status(400).json({ message: 'La quantité prophylaxie doit être supérieure à 0' });
     if (!consommationStockId && consommationQuantite > 0) return res.status(400).json({ message: 'Sélectionne un consommable prophylaxie avant de saisir la quantité' });
 
+    let stock = null;
+    let mouvements = null;
     if (consommationStockId && consommationQuantite > 0) {
       const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', consommationStockId).maybeSingle();
       if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
       if (!stockRes.data) return res.status(404).json({ message: 'Consommable prophylaxie non trouvé en stock' });
       if (stockRes.data.est_archive) return res.status(409).json({ message: 'Le stock de prophylaxie sélectionné est archivé.' });
+      if (!historiqueStockCoherent(stockRes.data, toArray(stockRes.data.mouvements))) return res.status(409).json({ message: messageInventaire });
       if (['aliment', 'materiel'].includes(stockRes.data.categorie)) {
         return res.status(400).json({ message: 'Le consommable prophylaxie doit être un produit consommable hors aliment/matériel' });
       }
@@ -1237,7 +1277,8 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
       }
 
       const dateRealisation = isoOrNow(req.body.dateRealisation);
-      const mouvements = toArray(stockRes.data.mouvements);
+      stock = stockRes.data;
+      mouvements = toArray(stock.mouvements).map((m) => ({ ...m }));
       mouvements.push({
         _id: crypto.randomUUID(),
         date: dateRealisation,
@@ -1249,21 +1290,6 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
         coutUnitaire: Number(stockRes.data.prix_unitaire || 0),
       });
 
-      const saveStock = await api
-        .from('stocks')
-        .update({
-          quantite_actuelle: Number(stockRes.data.quantite_actuelle || 0) - consommationQuantite,
-          mouvements,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('company_id', companyId)
-        .eq('id', stockRes.data.id)
-        .eq('est_archive', false)
-        .select('id')
-        .maybeSingle();
-      if (saveStock.error) return res.status(400).json({ message: saveStock.error.message });
-      if (!saveStock.data) return res.status(409).json({ message: 'Le stock a été archivé ou supprimé. Actualisez puis réessayez.' });
-
       events[idx].prophylaxieStockId = consommationStockId;
       events[idx].prophylaxieType = consommationType || stockRes.data.nom;
       events[idx].prophylaxieQuantite = consommationQuantite;
@@ -1273,30 +1299,46 @@ router.put('/:id/evenements-previsionnels/:eventId/terminer', requirePermission(
     events[idx].dateRealisation = isoOrNow(req.body.dateRealisation);
     events[idx].commentairesRealisation = req.body.commentairesRealisation || '';
 
-    const saved = await api.from('bandes').update({ evenements_previsionnels: events, updated_at: new Date().toISOString() }).eq('company_id', companyId).eq('id', bande._id).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await api.rpc('enregistrer_evenements_bande_atomique', {
+      p_company_id: companyId, p_bande_id: bande._id,
+      p_evenements_avant: bandeRow.evenements_previsionnels, p_evenements_apres: events,
+      p_stock_id: stock?.id ?? null, p_quantite_avant: stock?.quantite_actuelle ?? null,
+      p_mouvements_avant: stock?.mouvements ?? null, p_prix_avant: stock?.prix_unitaire ?? null,
+      p_quantite_apres: stock ? recalculerQuantite(mouvements) : null,
+      p_mouvements_apres: mouvements,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
   }
 });
 
-router.delete('/:id', requireRole('admin'), requirePermission('bandes.delete'), async (req, res) => {
+async function changerArchivageBande(req, res, archive) {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const row = await getBandeOr404(api, companyId, req.params.id, res);
     if (!row) return undefined;
-    if ((row.statut || 'ouverte') !== 'fermee') {
-      return res.status(400).json({ message: 'Seules les bandes fermées peuvent être supprimées' });
+    if (row.statut !== 'fermee') {
+      return res.status(400).json({ message: 'Seules les bandes fermées peuvent être archivées ou rétablies.' });
     }
 
-    const deleted = await api.from('bandes').delete().eq('company_id', companyId).eq('id', req.params.id);
-    if (deleted.error) return res.status(500).json({ message: deleted.error.message });
-    return res.json({ message: 'Bande supprimée' });
+    const saved = await api.from('bandes').update({ est_archive: archive, updated_at: new Date().toISOString() })
+      .eq('company_id', companyId).eq('id', req.params.id).eq('statut', 'fermee').select('id').maybeSingle();
+    if (saved.error?.message?.includes('est_archive')) return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
+    if (!saved.data) return res.status(409).json({ message: 'La bande a changé. Actualisez puis réessayez.' });
+    return res.json({ message: archive ? 'Bande archivée' : 'Bande rétablie' });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
-});
+}
+
+router.post('/:id/archiver', requireRole('admin'), requirePermission('bandes.delete'), (req, res) => changerArchivageBande(req, res, true));
+router.post('/:id/retablir', requireRole('admin'), requirePermission('bandes.delete'), (req, res) => changerArchivageBande(req, res, false));
+router.delete('/:id', requireRole('admin'), requirePermission('bandes.delete'), (req, res) => changerArchivageBande(req, res, true));
 
 module.exports = router;

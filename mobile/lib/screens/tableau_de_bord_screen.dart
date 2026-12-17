@@ -208,8 +208,11 @@ class _TableauDeBordScreenState extends State<TableauDeBordScreen> {
       // Écran utilisé hors de l'application complète.
     }
     List<Cheptel> cheptels = const [];
+    List<Cheptel> archivesCheptel = const [];
     try {
-      cheptels = context.watch<CheptelProvider>().cheptels;
+      final provider = context.watch<CheptelProvider>();
+      cheptels = provider.cheptels;
+      archivesCheptel = provider.archives;
     } on ProviderNotFoundException {
       // Idem.
     }
@@ -249,7 +252,7 @@ class _TableauDeBordScreenState extends State<TableauDeBordScreen> {
             charge: _chiffresCharges,
             argentDisponible: _socle?.argentDisponible,
             elevage: resumeElevage(bandes, kpis),
-            cheptel: cheptels.isEmpty ? null : resumeCheptel(cheptels, now: now),
+            cheptel: cheptels.isEmpty && archivesCheptel.isEmpty ? null : resumeCheptel(cheptels, archives: archivesCheptel, now: now),
             onCheptel: () => _ouvrirModule('cheptel'),
             onFinance: () => _ouvrirModule('finance'),
             onBandes: () => _ouvrirModule('bandes'),

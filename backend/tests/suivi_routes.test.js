@@ -29,6 +29,7 @@ supabase.getAdminClient = () => ({
         suivi_journalier: args.p_suivi_apres,
         nombre_actuel: args.p_nombre_apres,
         mortalite_totale: args.p_mortalite_apres,
+        evenements_previsionnels: args.p_evenements_apres,
       },
       error: null,
     };
@@ -56,9 +57,13 @@ test.beforeEach(() => {
     date_ouverture: '2026-10-01T00:00:00Z', nombre_initial: 100,
     nombre_actuel: 97, mortalite_totale: 3,
     suivi_journalier: [{ _id: 's1', date: '2026-10-02T00:00:00.000Z', mortaliteJour: 3, alimentationKg: 10, alimentationStockId: 'st1', champHistorique: 'conservé' }],
+    evenements_previsionnels: [{ _id: 'e1', statut: 'planifie', description: 'Vaccin', prophylaxieStockId: 'st2', prophylaxieQuantite: 4 }],
   };
-  stock = { id: 'st1', categorie: 'aliment', quantite_actuelle: 90, mouvements: [{ suiviId: 's1', quantite: 10 }] };
-  secondStock = { id: 'st2', nom: 'Autre aliment', categorie: 'aliment', quantite_actuelle: 40, prix_unitaire: 5, mouvements: [] };
+  stock = { id: 'st1', categorie: 'aliment', quantite_actuelle: 90, mouvements: [
+    { type: 'creation', quantite: 100, date: '2026-10-01' },
+    { type: 'sortie', suiviId: 's1', quantite: 10, date: '2026-10-02' },
+  ] };
+  secondStock = { id: 'st2', nom: 'Autre aliment', categorie: 'aliment', quantite_actuelle: 40, prix_unitaire: 5, mouvements: [{ type: 'creation', quantite: 40, date: '2026-10-01' }] };
   rpcCalls = [];
   rpcError = null;
 });
@@ -123,7 +128,7 @@ test('création du suivi lie stock et bande atomiquement', async () => {
   });
   assert.equal(res.status, 201);
   assert.equal(rpcCalls[0].name, 'corriger_suivi_bande_atomique');
-  assert.equal(rpcCalls[0].args.p_stock_mouvements_avant.length, 1);
+  assert.equal(rpcCalls[0].args.p_stock_mouvements_avant.length, 2);
   assert.equal(rpcCalls[0].args.p_stock_quantite_apres, 86);
   assert.equal(rpcCalls[0].args.p_nombre_apres, 95);
 });
@@ -146,13 +151,13 @@ test('changement alimentaire transmet les deux instantanés sans modifier les ta
     assert.equal(res.status, 200);
     assert.equal(rpcCalls[0].name, 'corriger_alimentation_bande_atomique');
     const args = rpcCalls[0].args;
-    assert.equal(args.p_ancien_mouvements_avant.length, 1);
-    assert.equal(args.p_nouveau_mouvements_avant.length, 0);
+    assert.equal(args.p_ancien_mouvements_avant.length, 2);
+    assert.equal(args.p_nouveau_mouvements_avant.length, 1);
     assert.equal(args.p_ancien_quantite_apres, 100);
     assert.equal(args.p_nouveau_quantite_apres, 30);
-    assert.equal(args.p_nouveau_mouvements_apres[0].coutUnitaire, 5);
-    assert.equal(stock.mouvements.length, 1);
-    assert.equal(secondStock.mouvements.length, 0);
+    assert.equal(args.p_nouveau_mouvements_apres[1].coutUnitaire, 5);
+    assert.equal(stock.mouvements.length, 2);
+    assert.equal(secondStock.mouvements.length, 1);
   });
 
   test('même aliment utilise la transaction, et stock insuffisant ou mouvement ambigu sont refusés', async () => {
@@ -164,11 +169,90 @@ test('changement alimentaire transmet les deux instantanés sans modifier les ta
     assert.equal(rpcCalls[0].args.p_ancien_id, rpcCalls[0].args.p_nouveau_id);
     rpcCalls = [];
     secondStock.quantite_actuelle = 5;
+    secondStock.mouvements[0].quantite = 5;
     assert.equal((await modifier('st2')).status, 400);
-    stock.mouvements.push({ suiviId: 's1', quantite: 10 });
+    stock.mouvements[0].quantite = 110;
+    stock.mouvements.push({ type: 'sortie', suiviId: 's1', quantite: 10, date: '2026-10-02' });
     assert.equal((await modifier('st2')).status, 409);
     assert.equal(rpcCalls.length, 0);
   });
+
+test('prophylaxie : tâche et stock sont transmis ensemble sans modifier les instantanés', async () => {
+  secondStock.categorie = 'medicament';
+  const res = await fetch(`${url}/evenements-previsionnels/e1/terminer`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 200);
+  const call = rpcCalls[0];
+  assert.equal(call.name, 'enregistrer_evenements_bande_atomique');
+  assert.equal(call.args.p_evenements_avant[0].statut, 'planifie');
+  assert.equal(call.args.p_evenements_apres[0].statut, 'termine');
+  assert.equal(call.args.p_mouvements_avant.length, 1);
+  assert.equal(call.args.p_mouvements_apres.length, 2);
+  assert.equal(call.args.p_quantite_apres, 36);
+  assert.equal(secondStock.mouvements.length, 1);
+  assert.equal(bande.evenements_previsionnels[0].statut, 'planifie');
+});
+
+test('prophylaxie : conflit et migration manquante sont signalés', async () => {
+  secondStock.categorie = 'medicament';
+  const terminer = () => fetch(`${url}/evenements-previsionnels/e1/terminer`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  });
+  rpcError = { code: '40001', message: 'Stock modifié' };
+  assert.equal((await terminer()).status, 409);
+  rpcError = { code: 'PGRST202', message: 'fonction introuvable' };
+  assert.equal((await terminer()).status, 503);
+});
+
+test('prophylaxie : stock insuffisant sans enregistrement partiel', async () => {
+  secondStock.categorie = 'medicament';
+  secondStock.quantite_actuelle = 3;
+  secondStock.mouvements[0].quantite = 3;
+  const res = await fetch(`${url}/evenements-previsionnels/e1/terminer`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 400);
+  assert.equal(rpcCalls.length, 0);
+  assert.equal(bande.evenements_previsionnels[0].statut, 'planifie');
+});
+
+test('les saisies antidatées respectent les inventaires ultérieurs', async () => {
+    stock.mouvements.push({ type: 'ajustement', quantite: 80, date: '2026-10-10' });
+    stock.quantite_actuelle = 80;
+    const creation = await fetch(`${url}/suivi`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alimentationKg: 4, alimentationStockId: 'st1', mortaliteJour: 0, observations: 'Contrôle', date: '2026-10-03' }),
+    });
+    assert.equal(creation.status, 201);
+    assert.equal(rpcCalls.at(-1).args.p_stock_quantite_apres, 80);
+
+    const rev = await revision();
+    const correction = await fetch(`${url}/suivi/s1`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ revision: rev, alimentationKg: 8 }),
+    });
+    assert.equal(correction.status, 200);
+    assert.equal(rpcCalls.at(-1).args.p_stock_quantite_apres, 80);
+
+    secondStock.mouvements.push({ type: 'ajustement', quantite: 30, date: '2026-10-10' });
+    secondStock.quantite_actuelle = 30;
+    const changement = await fetch(`${url}/suivi/s1/alimentation`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alimentationStockId: 'st2' }),
+    });
+    assert.equal(changement.status, 200);
+    assert.equal(rpcCalls.at(-1).args.p_ancien_quantite_apres, 80);
+    assert.equal(rpcCalls.at(-1).args.p_nouveau_quantite_apres, 30);
+
+    secondStock.categorie = 'medicament';
+    const prophylaxie = await fetch(`${url}/evenements-previsionnels/e1/terminer`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dateRealisation: '2026-10-03' }),
+    });
+    assert.equal(prophylaxie.status, 200);
+    assert.equal(rpcCalls.at(-1).args.p_quantite_apres, 30);
+});
 
   test('la correction alimentaire signale migration absente et conflits', async () => {
     const modifier = () => fetch(`${url}/suivi/s1/alimentation`, {

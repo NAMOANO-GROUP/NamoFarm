@@ -100,6 +100,9 @@ class ApiService {
   static Future<List<dynamic>> getBandesHistorique() async =>
       List<dynamic>.from(_ensureSuccess(await _get('/bandes/historique')) ?? []);
 
+  static Future<List<dynamic>> getBandesArchives() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/bandes/archives')));
+
   static Future<String> exportBandesHistoriqueCsv() async =>
       _getCsv('/bandes/historique/export.csv');
 
@@ -109,9 +112,13 @@ class ApiService {
   static Future<Map<String, dynamic>> fermerBande(String id) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _put('/bandes/$id/fermer')));
 
-    static Future<void> supprimerBande(String id) async {
-        _ensureSuccess(await _delete('/bandes/$id'), endpoint: 'DELETE /bandes/$id');
-    }
+  static Future<void> archiverBande(String id) async {
+    _ensureSuccess(await _post('/bandes/$id/archiver'));
+  }
+
+  static Future<void> retablirBande(String id) async {
+    _ensureSuccess(await _post('/bandes/$id/retablir'));
+  }
 
   static Future<Map<String, dynamic>> mettreAJourBande(String id, Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _put('/bandes/$id', body: data)));
@@ -717,14 +724,21 @@ class ApiService {
   static Future<List<dynamic>> getCheptels() async =>
       List<dynamic>.from(_ensureSuccess(await _get('/cheptel')) ?? []);
 
+  static Future<List<dynamic>> getCheptelsArchives() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/cheptel/archives')));
+
   static Future<Map<String, dynamic>> creerCheptel(Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/cheptel', body: data), accepted: const [201]));
 
   static Future<Map<String, dynamic>> mettreAJourCheptel(String id, Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _put('/cheptel/$id', body: data)));
 
-  static Future<void> supprimerCheptel(String id) async {
-    _ensureSuccess(await _delete('/cheptel/$id'));
+  static Future<void> archiverCheptel(String id) async {
+    _ensureSuccess(await _post('/cheptel/$id/archiver'));
+  }
+
+  static Future<void> retablirCheptel(String id) async {
+    _ensureSuccess(await _post('/cheptel/$id/retablir'));
   }
 
   static Future<Map<String, dynamic>> ajouterMouvementCheptel(String id, Map<String, dynamic> data) async =>

@@ -37,7 +37,7 @@ class CheptelDetailScreen extends StatelessWidget {
                   case 'modifier':
                     showTroupeauForm(context, cheptel: c);
                   case 'supprimer':
-                    if (await confirmerSuppressionTroupeau(context, c) && context.mounted) Navigator.of(context).pop();
+                    if (await confirmerArchivageTroupeau(context, c) && context.mounted) Navigator.of(context).pop();
                 }
               },
               itemBuilder: (_) => [
@@ -69,8 +69,8 @@ class CheptelDetailScreen extends StatelessWidget {
                   value: 'supprimer',
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.delete_outline, color: Colors.red),
-                    title: Text('Supprimer', style: TextStyle(color: Colors.red)),
+                    leading: Icon(Icons.archive_outlined),
+                    title: Text('Archiver'),
                   ),
                 ),
               ],

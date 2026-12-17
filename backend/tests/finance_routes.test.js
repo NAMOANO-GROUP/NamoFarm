@@ -51,10 +51,15 @@ supabase.getAdminClient = () => ({
     calls.push({ name, args });
     if (rpcError) return { data: null, error: rpcError };
     if (name === 'enregistrer_mouvement_stock_atomique') {
-      return { data: { ...tables.stocks[0], mouvements: args.p_mouvements_apres, quantite_actuelle: args.p_quantite_apres, prix_unitaire: args.p_prix_apres }, error: null };
+      Object.assign(tables.stocks[0], { mouvements: args.p_mouvements_apres, quantite_actuelle: args.p_quantite_apres, prix_unitaire: args.p_prix_apres });
+      return { data: structuredClone(tables.stocks[0]), error: null };
     }
     if (name === 'enregistrer_mouvement_cheptel_atomique') {
       return { data: { ...tables.cheptels[0], mouvements: args.p_mouvements_apres, effectif_actuel: args.p_effectif_apres }, error: null };
+    }
+    if (name === 'archiver_cheptel_atomique') {
+      tables.cheptels[0].est_archive = true;
+      return { data: structuredClone(tables.cheptels[0]), error: null };
     }
     if (name === 'enregistrer_commande_atomique') {
       return { data: { ...tables.commandes[0], statut: args.p_mode === 'paiement' ? 'payee' : tables.commandes[0].statut, produits: args.p_produits || tables.commandes[0].produits, montant_total: args.p_montant, historique_actions: args.p_historique }, error: null };
@@ -85,6 +90,7 @@ app.use('/finance', require('../routes/finance'));
 app.use('/stocks', require('../routes/stocks'));
 app.use('/cheptel', require('../routes/cheptel'));
 app.use('/commandes', require('../routes/commandes'));
+app.use('/bandes', require('../routes/bandes'));
 app.use('/dashboard', require('../routes/dashboard'));
 app.use('/reports', require('../routes/reports'));
 let server;
@@ -99,8 +105,8 @@ test.after(() => new Promise((resolve, reject) => server.close((err) => err ? re
 test.beforeEach(() => {
   tables = {
     stocks: [{ id: 's1', company_id: 'company', nom: 'Aliment', categorie: 'stock', est_archive: false, quantite_actuelle: 10, prix_unitaire: 2, mouvements: [{ type: 'creation', quantite: 10, date: '2020-01-01' }] }],
-    cheptels: [{ id: 'c1', company_id: 'company', nom: 'Cheptel', effectif_actuel: 10, mouvements: [{ type: 'ajustement', quantite: 10, date: '2020-01-01' }] }],
-    bandes: [{ id: 'b1', company_id: 'company', nom: 'Bande', nombre_actuel: 10 }],
+    cheptels: [{ id: 'c1', company_id: 'company', nom: 'Cheptel', est_archive: false, effectif_actuel: 10, mouvements: [{ type: 'ajustement', quantite: 10, date: '2020-01-01' }] }],
+    bandes: [{ id: 'b1', company_id: 'company', nom: 'Bande', est_archive: false, nombre_actuel: 10 }],
     commandes: [{ id: 'o1', company_id: 'company', statut: 'en_attente', bande_id: 'b1', produits: [{ quantite: 2, prixUnitaire: 10 }], montant_total: 20, livraisons: [{ fraisLivraison: 5 }], historique_actions: [], vente_comptabilisee: false }],
     tresorerie_mouvements: [], clients: [],
   };
@@ -388,4 +394,73 @@ test('rattrapage transactionnel : relance sans double retrait et effectif insuff
   res = await request('/commandes/rattrapage-effectifs-bandes', 'POST');
   assert.equal((await res.json()).ignorees.length, 1);
   assert.equal(tables.bandes[0].nombre_actuel, 8);
+});
+
+test('stock historique incohérent : inventaire obligatoire avant les mouvements', async () => {
+  tables.stocks[0].quantite_actuelle = 100;
+  tables.stocks[0].mouvements = [];
+  const date = new Date(Date.now() + 10000).toISOString();
+  let res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 20, date });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).message, /inventaire/);
+  assert.equal(calls.length, 0);
+  res = await request('/stocks/s1/mouvement', 'POST', { type: 'ajustement', quantite: 100, date });
+  assert.equal(res.status, 200);
+  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 20, date });
+  assert.equal(res.status, 200);
+  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 10, date });
+  assert.equal(res.status, 200);
+  assert.equal(tables.stocks[0].quantite_actuelle, 130);
+});
+
+test('bande fermée archivée sans perdre son bilan puis rétablie', async () => {
+  Object.assign(tables.bandes[0], { statut: 'fermee', nombre_initial: 10, mortalite_totale: 0 });
+  tables.commandes[0].statut = 'payee';
+  let res = await request('/bandes/b1/archiver', 'POST');
+  assert.equal(res.status, 200);
+  assert.equal(tables.bandes[0].est_archive, true);
+  assert.equal((await (await request('/bandes/historique')).json()).length, 0);
+  assert.equal((await (await request('/bandes/archives')).json()).length, 1);
+  const analytique = await (await request('/finance/analytique')).json();
+  assert.equal(analytique.bandes[0].revenus, 20);
+  res = await request('/bandes/b1/retablir', 'POST');
+  assert.equal(res.status, 200);
+  assert.equal(tables.bandes[0].est_archive, false);
+  assert.equal((await request('/bandes/b1', 'DELETE')).status, 200);
+  assert.equal(tables.bandes[0].est_archive, true);
+});
+
+test('listes de bandes : migration absente signalée', async () => {
+  tableErrors.bandes = { code: '42703', message: 'column bandes.est_archive does not exist' };
+  for (const path of ['/bandes/actives', '/bandes/historique', '/bandes/archives']) {
+    const res = await request(path);
+    assert.equal(res.status, 503);
+    assert.match((await res.json()).message, /add_archives_elevage_et_prophylaxie_atomique.sql/);
+  }
+});
+
+test('archive d’un troupeau : effectif nul obligatoire et historique conservé', async () => {
+  let res = await request('/cheptel/c1/archiver', 'POST');
+  assert.equal(res.status, 409);
+  assert.equal(tables.cheptels[0].est_archive, false);
+  tables.cheptels[0].effectif_actuel = 0;
+  tables.cheptels[0].mouvements.push({ type: 'sortie', quantite: 10, date: '2020-01-02' });
+  res = await request('/cheptel/c1/archiver', 'POST');
+  assert.equal(res.status, 200);
+  assert.equal((await (await request('/cheptel')).json()).length, 0);
+  assert.equal((await (await request('/cheptel/archives')).json())[0].mouvements.length, 2);
+  assert.equal((await request('/cheptel/c1/retablir', 'POST')).status, 200);
+  assert.equal(tables.cheptels[0].est_archive, false);
+  assert.equal((await request('/cheptel/c1', 'DELETE')).status, 200);
+  assert.equal(tables.cheptels[0].mouvements.length, 2);
+});
+
+test('suppression d’un mouvement de cheptel signale un conflit sans écraser un ajout', async () => {
+  tables.cheptels[0].mouvements[0]._id = 'm1';
+  rpcError = { code: '40001', message: 'Troupeau modifié' };
+  const res = await request('/cheptel/c1/mouvements/m1', 'DELETE');
+  assert.equal(res.status, 409);
+  assert.equal(calls[0].name, 'enregistrer_mouvement_cheptel_atomique');
+  assert.equal(calls[0].args.p_mouvements_avant.length, 1);
+  assert.equal(tables.cheptels[0].mouvements.length, 1);
 });

@@ -50,6 +50,14 @@ Routes sous `/api/finance` (`routes/finance.js`).
 - Le coût par kg est indisponible sans pesée réelle ; le poids objectif n'est pas une pesée.
 - L'archivage d'un stock le retire des listes actives et des alertes sans effacer ses mouvements ni les coûts
   historiques. Il peut être rétabli depuis « Stocks archivés ».
+- Les bandes fermées et les troupeaux archivés restent présents dans les calculs historiques. Ils peuvent être
+  rétablis depuis leurs listes d'archives. Un troupeau ne peut être archivé que si son effectif enregistré et son
+  historique indiquent zéro animal.
+- Si la quantité d'un stock ne correspond pas à ses mouvements, les opérations concernées sont bloquées. Après
+  comptage physique, enregistrer un ajustement d'inventaire à la quantité constatée : la quantité ancienne n'est
+  pas déduite automatiquement d'un historique incomplet. Les mouvements antidatés sont recalculés dans l'ordre
+  chronologique, en tenant compte des inventaires ultérieurs.
+- La réalisation d'une tâche de prophylaxie et sa sortie de stock sont enregistrées dans la même transaction.
 - Le masquage des historiques de commandes et de stock conserve les données nécessaires aux calculs. Les mouvements
   financiers liés à une opération ne peuvent pas être modifiés ou supprimés directement dans Finance.
 - Le masquage de l'historique Finance concerne le journal et son export CSV, pas les calculs. Les administrateurs
@@ -64,11 +72,13 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
 4. `scripts/sql/add_masquage_finance.sql`.
 5. `scripts/sql/add_archivage_stocks_et_correction_aliment.sql` pour l'archivage des stocks, la correction
    transactionnelle du stock alimentaire et le rattrapage transactionnel des effectifs.
+6. `scripts/sql/add_archives_elevage_et_prophylaxie_atomique.sql` pour l'archivage des bandes et troupeaux et la
+   prophylaxie transactionnelle. Le réexécuter en dernier si `add_mouvements_atomiques.sql` est réexécuté.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
 explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le
 backend corrigé avant l'application : les anciennes versions du backend suppriment les mouvements lors de l'effacement.
-En particulier, l'ancienne route de suppression d'un stock reste destructrice tant que l'ancien backend fonctionne,
+En particulier, les anciennes routes de suppression d'un stock, d'une bande ou d'un troupeau restent destructrices tant que l'ancien backend fonctionne,
 même après la migration. Les nouvelles applications utilisent une route d'archivage dédiée ; mettre aussi à jour les
 anciens clients. L'archivage ne protège pas contre toutes les écritures concurrentes des anciens parcours de saisie.
 

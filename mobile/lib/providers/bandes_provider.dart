@@ -10,11 +10,15 @@ class BandesProvider with ChangeNotifier {
   List<Bande> _bandesHistorique = [];
   bool _isLoading = false;
   String? _lastError;
+  String? _erreurActives;
+  String? _erreurHistorique;
 
   List<Bande> get bandesActives => _bandesActives;
   List<Bande> get bandesHistorique => _bandesHistorique;
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
+  String? get erreurActives => _erreurActives;
+  String? get erreurHistorique => _erreurHistorique;
 
   Future<void> chargerBandesActives() async {
     _isLoading = true;
@@ -22,8 +26,10 @@ class BandesProvider with ChangeNotifier {
     try {
       final data = await ApiService.getBandesActives();
       _bandesActives = data.map((json) => Bande.fromJson(json)).toList();
+      _erreurActives = null;
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreurActives = e.toString().replaceFirst('Exception: ', '');
     }
     _isLoading = false;
     notifyListeners();
@@ -51,8 +57,10 @@ class BandesProvider with ChangeNotifier {
     try {
       final data = await ApiService.getBandesHistorique();
       _bandesHistorique = data.map((json) => Bande.fromJson(json)).toList();
+      _erreurHistorique = null;
     } catch (e) {
       debugPrint('Erreur: $e');
+      _erreurHistorique = e.toString().replaceFirst('Exception: ', '');
     }
     _isLoading = false;
     notifyListeners();
@@ -97,20 +105,43 @@ class BandesProvider with ChangeNotifier {
     }
   }
 
-  Future<bool> supprimerBande(String id) async {
+  Future<List<Bande>> chargerArchives() async {
+    final data = await ApiService.getBandesArchives();
+    return data.map((json) => Bande.fromJson(json)).toList();
+  }
+
+  Future<bool> archiverBande(String id) async {
     _lastError = null;
     if (id.isEmpty) {
       _lastError = 'ID bande manquant';
       return false;
     }
     try {
-      await ApiService.supprimerBande(id);
-      await chargerHistorique();
-      await chargerBandesActives();
+      await ApiService.archiverBande(id);
+      _bandesHistorique.removeWhere((b) => b.id == id);
+      notifyListeners();
       return true;
     } catch (e) {
       debugPrint('Erreur: $e');
       _lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> retablirBande(String id) async {
+    var retablie = false;
+    try {
+      _lastError = null;
+      await ApiService.retablirBande(id);
+      retablie = true;
+      final data = await ApiService.getBandesHistorique();
+      _bandesHistorique = data.map((json) => Bande.fromJson(json)).toList();
+      _erreurHistorique = null;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      final message = e.toString().replaceFirst('Exception: ', '');
+      _lastError = retablie ? 'Bande rétablie, mais actualisation impossible : $message' : message;
       return false;
     }
   }

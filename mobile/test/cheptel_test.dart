@@ -54,12 +54,15 @@ class _Auth extends AuthProvider {
 }
 
 class _FakeCheptel extends CheptelProvider {
-  _FakeCheptel(this._liste);
+  _FakeCheptel(this._liste, {List<Cheptel> archives = const []}) : _archives = archives;
   List<Cheptel> _liste;
+  final List<Cheptel> _archives;
   final List<Map<String, dynamic>> mouvements = [];
 
   @override
   List<Cheptel> get cheptels => _liste;
+  @override
+  List<Cheptel> get archives => _archives;
   @override
   bool get isLoading => false;
   @override
@@ -112,6 +115,20 @@ void _telephone(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('Les statistiques restent visibles sans troupeau actif', (tester) async {
+    _telephone(tester);
+    final archive = _chevres(mvts: [
+      _m('ajustement', 5, _jour(-10)),
+      _m('vente', 5, _jour(-2), montant: 60000),
+    ]);
+    await tester.pumpWidget(_app(const CheptelScreen(), _FakeCheptel([], archives: [archive])));
+    await tester.pumpAndSettle();
+    expect(find.text('Aucun troupeau'), findsOneWidget);
+    expect(find.text('0 troupeau'), findsOneWidget);
+    expect(find.text('Vendus'), findsOneWidget);
+    expect(find.text('5'), findsOneWidget);
+  });
+
   group('Logique du Cheptel', () {
     test('espèces, effectif daté, évolution sur 30 jours et bilan', () {
       expect(especePour('poule_locale').libelle, 'Poules locales');

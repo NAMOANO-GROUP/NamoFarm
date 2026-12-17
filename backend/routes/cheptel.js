@@ -113,8 +113,29 @@ router.get('/', requirePermission('cheptel.read'), async (req, res) => {
       .from('cheptels')
       .select('*')
       .eq('company_id', companyId)
+      .eq('est_archive', false)
       .order('nom', { ascending: true });
     if (result.error) {
+      if ((result.error.message || '').includes('est_archive')) {
+        return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+      }
+      if (isMissingTableError(result.error)) return res.json([]);
+      return res.status(500).json({ message: result.error.message });
+    }
+    return res.json((result.data || []).map(mapCheptelRow));
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/archives', requirePermission('cheptel.read'), async (req, res) => {
+  try {
+    const client = getAdminClient();
+    const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
+    const result = await client.from('cheptels').select('*').eq('company_id', companyId)
+      .eq('est_archive', true).order('nom', { ascending: true });
+    if (result.error) {
+      if ((result.error.message || '').includes('est_archive')) return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
       if (isMissingTableError(result.error)) return res.json([]);
       return res.status(500).json({ message: result.error.message });
     }
@@ -181,6 +202,7 @@ router.put('/:id', requirePermission('cheptel.write'), async (req, res) => {
       .update(updates)
       .eq('company_id', companyId)
       .eq('id', req.params.id)
+      .eq('est_archive', false)
       .select('*')
       .maybeSingle();
     if (saved.error) return res.status(400).json({ message: saved.error.message });
@@ -191,24 +213,38 @@ router.put('/:id', requirePermission('cheptel.write'), async (req, res) => {
   }
 });
 
-router.delete('/:id', requirePermission('cheptel.delete'), async (req, res) => {
+async function changerArchivageCheptel(req, res, archive) {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
-    const removed = await client
-      .from('cheptels')
-      .delete()
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('id')
-      .maybeSingle();
-    if (removed.error) return res.status(500).json({ message: removed.error.message });
-    if (!removed.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
-    return res.json({ message: 'Cheptel supprimé' });
+    const current = await client.from('cheptels').select('*')
+      .eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+    if (current.error) return res.status(500).json({ message: current.error.message });
+    if (!current.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
+    if (archive && (Number(current.data.effectif_actuel) !== 0 || recomputeEffectif(readMouvements(current.data)) !== 0)) {
+      return res.status(409).json({ message: 'Impossible d’archiver un troupeau tant que son effectif n’est pas nul.' });
+    }
+    const saved = archive
+      ? await client.rpc('archiver_cheptel_atomique', {
+        p_company_id: companyId, p_cheptel_id: req.params.id, p_mouvements_avant: current.data.mouvements,
+      })
+      : await client.from('cheptels').update({ est_archive: false, updated_at: new Date().toISOString() })
+        .eq('company_id', companyId).eq('id', req.params.id).select('*').maybeSingle();
+    if (saved.error?.code === 'PGRST202' || saved.error?.message?.includes('est_archive')) {
+      return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
+    }
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
+    if (!saved.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
+    return res.json({ message: archive ? 'Troupeau archivé' : 'Troupeau rétabli' });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
-});
+}
+
+router.post('/:id/archiver', requirePermission('cheptel.delete'), (req, res) => changerArchivageCheptel(req, res, true));
+router.post('/:id/retablir', requirePermission('cheptel.delete'), (req, res) => changerArchivageCheptel(req, res, false));
+router.delete('/:id', requirePermission('cheptel.delete'), (req, res) => changerArchivageCheptel(req, res, true));
 
 router.post('/:id/mouvements', requirePermission('cheptel.write'), async (req, res) => {
   try {
@@ -234,6 +270,7 @@ router.post('/:id/mouvements', requirePermission('cheptel.write'), async (req, r
       .maybeSingle();
     if (current.error) return res.status(400).json({ message: current.error.message });
     if (!current.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
+    if (current.data.est_archive) return res.status(409).json({ message: 'Rétablissez le troupeau archivé avant de modifier ses mouvements.' });
 
     const mouvements = [...readMouvements(current.data)];
     const nouveauMvt = {
@@ -304,6 +341,7 @@ router.delete('/:id/mouvements/:mvtId', requireAdmin, async (req, res) => {
       .maybeSingle();
     if (current.error) return res.status(400).json({ message: current.error.message });
     if (!current.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
+    if (current.data.est_archive) return res.status(409).json({ message: 'Rétablissez le troupeau archivé avant de modifier ses mouvements.' });
 
     const ancien = readMouvements(current.data);
     const mouvement = ancien.find((m) => String(m._id) === String(req.params.mvtId));
@@ -315,15 +353,14 @@ router.delete('/:id/mouvements/:mvtId', requireAdmin, async (req, res) => {
     const effectif = recomputeEffectif(mouvements);
     if (effectif < 0) return res.status(400).json({ message: 'Suppression impossible: l\'effectif deviendrait négatif' });
 
-    const saved = await client
-      .from('cheptels')
-      .update({ mouvements, effectif_actuel: effectif, updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', req.params.id)
-      .select('*')
-      .maybeSingle();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
-    if (!saved.data) return res.status(404).json({ message: 'Cheptel non trouvé' });
+    const saved = await client.rpc('enregistrer_mouvement_cheptel_atomique', {
+      p_company_id: companyId, p_cheptel_id: req.params.id,
+      p_mouvements_avant: current.data.mouvements, p_effectif_avant: current.data.effectif_actuel,
+      p_mouvements_apres: mouvements, p_effectif_apres: effectif, p_finance: null,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_mouvements_atomiques.sql dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapCheptelRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

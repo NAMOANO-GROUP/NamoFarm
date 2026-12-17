@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS public.cheptels (
   espece          text DEFAULT '',
   effectif_actuel integer NOT NULL DEFAULT 0,
   mouvements      jsonb NOT NULL DEFAULT '[]'::jsonb,
+  est_archive     boolean NOT NULL DEFAULT false,
   notes           text DEFAULT '',
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()

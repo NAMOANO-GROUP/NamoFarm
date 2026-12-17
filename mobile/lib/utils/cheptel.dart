@@ -288,11 +288,11 @@ class ResumeCheptel {
   });
 }
 
-ResumeCheptel resumeCheptel(List<Cheptel> cheptels, {DateTime? now}) {
+ResumeCheptel resumeCheptel(List<Cheptel> cheptels, {List<Cheptel> archives = const [], DateTime? now}) {
   final today = _jour(now ?? DateTime.now());
   var animaux = 0, naissances = 0, morts = 0, vendus = 0;
   var ventes = 0.0;
-  for (final c in cheptels) {
+  for (final c in [...cheptels, ...archives]) {
     animaux += c.effectifActuel;
     final b30 = bilanCheptel(c, depuis: today.subtract(const Duration(days: 29)), jusqua: today);
     naissances += b30.naissances;

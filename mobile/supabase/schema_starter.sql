@@ -138,6 +138,7 @@ create table if not exists public.bandes (
   date_ouverture timestamptz not null default now(),
   date_fermeture timestamptz,
   statut text not null default 'ouverte',
+  est_archive boolean not null default false,
   type_volaille text not null default 'poulet_chair',
   race text not null default '',
   fournisseur_poussins text not null default '',

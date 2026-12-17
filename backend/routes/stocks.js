@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
+const { recalculerQuantite, historiqueStockCoherent, messageInventaire } = require('../services/stock_inventaire');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAdmin } = require('../middleware/auth');
@@ -83,42 +84,6 @@ async function insertStockCompat(client, payload) {
   };
 }
 
-async function updateStockCompat(client, updateObj, companyId, stockId) {
-  let candidate = { ...updateObj };
-  let lastMissingColumn = '';
-
-  for (let i = 0; i < 15; i += 1) {
-    const result = await client
-      .from('stocks')
-      .update(candidate)
-      .eq('company_id', companyId)
-      .eq('id', stockId)
-      .select('*')
-      .single();
-    if (!result.error) return result;
-
-    const missingColumn = extractMissingColumn(result.error);
-    if (!missingColumn) return result;
-    lastMissingColumn = missingColumn;
-
-    const alias = STOCK_COLUMN_ALIASES[missingColumn];
-    if (alias && Object.prototype.hasOwnProperty.call(candidate, missingColumn) && !Object.prototype.hasOwnProperty.call(candidate, alias)) {
-      candidate[alias] = candidate[missingColumn];
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(candidate, missingColumn)) {
-      return result;
-    }
-
-    delete candidate[missingColumn];
-  }
-
-  return {
-    data: null,
-    error: { message: `Update stock impossible: schema incompatible apres tentatives de fallback (derniere colonne: ${lastMissingColumn || 'inconnue'})` },
-  };
-}
-
 function parseNumberInput(value) {
   if (typeof value === 'number') return value;
   const normalized = (value ?? '').toString().trim().replace(',', '.');
@@ -140,29 +105,6 @@ function toArray(value) {
 
 function readStockMouvements(row) {
   return toArray(row?.mouvements ?? row?.mouvement ?? row?.movements ?? []);
-}
-
-function recalculerQuantite(mouvements = []) {
-  const ordonnes = mouvements
-    .map((mouvement, index) => ({ mouvement, index }))
-    .sort((a, b) => {
-      const diff = new Date(a.mouvement.date).getTime() - new Date(b.mouvement.date).getTime();
-      if (diff !== 0) return diff;
-      return a.index - b.index;
-    });
-
-  let quantiteActuelle = 0;
-  for (const { mouvement } of ordonnes) {
-    if (mouvement.type === 'creation' || mouvement.type === 'ajustement') {
-      quantiteActuelle = Number(mouvement.quantite || 0);
-    } else if (mouvement.type === 'entree') {
-      quantiteActuelle += Number(mouvement.quantite || 0);
-    } else if (mouvement.type === 'sortie') {
-      quantiteActuelle -= Number(mouvement.quantite || 0);
-    }
-  }
-
-  return quantiteActuelle;
 }
 
 function mapStockRow(row) {
@@ -372,6 +314,9 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
     if (!['entree', 'sortie', 'ajustement'].includes(type)) {
       return res.status(400).json({ message: 'Type de mouvement invalide' });
     }
+    if (type !== 'ajustement' && !historiqueStockCoherent(stockRes.data, mouvements)) {
+      return res.status(409).json({ message: messageInventaire });
+    }
 
     const auteur = getActorLabel(req);
     const coutUnitaireSaisi = req.body.coutUnitaire ?? req.body.prixUnitaire;
@@ -394,14 +339,6 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
     
     if (type === 'ajustement') {
       quantiteActuelle = Number(quantite || 0);
-    } else if (mouvements.length === 1) {
-      // When mouvements column is missing (production fallback), use current stock quantity
-      const quantiteActuelleStock = Number(stockRes.data.quantite_actuelle ?? stockRes.data.quantiteActuelle ?? 0);
-      if (type === 'entree') {
-        quantiteActuelle = quantiteActuelleStock + Number(quantite || 0);
-      } else if (type === 'sortie') {
-        quantiteActuelle = quantiteActuelleStock - Number(quantite || 0);
-      }
     } else {
       quantiteActuelle = recalculerQuantite(mouvements);
     }
@@ -479,6 +416,10 @@ router.delete('/:id/mouvements/:mouvementId', requireAdmin, async (req, res) => 
     if (!stockRes.data) return res.status(404).json({ message: 'Stock non trouvé' });
 
     const mouvements = readStockMouvements(stockRes.data);
+    if (stockRes.data.est_archive) return res.status(409).json({ message: 'Rétablissez le stock archivé avant de modifier ses mouvements.' });
+    if (!historiqueStockCoherent(stockRes.data, mouvements)) {
+      return res.status(409).json({ message: messageInventaire });
+    }
     const mouvement = mouvements.find((m) => String(m._id) === String(req.params.mouvementId));
     if (!mouvement) return res.status(404).json({ message: 'Mouvement non trouvé' });
     if (mouvement.suiviId || mouvement.bandeId || mouvement.bande_id
@@ -492,13 +433,15 @@ router.delete('/:id/mouvements/:mouvementId', requireAdmin, async (req, res) => 
       return res.status(400).json({ message: 'Suppression impossible: le stock deviendrait négatif' });
     }
 
-    const saved = await updateStockCompat(client, {
-      mouvements: mouvementsRestants,
-      quantite_actuelle: nouvelleQuantite,
-      updated_at: new Date().toISOString(),
-    }, companyId, req.params.id);
-
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await client.rpc('enregistrer_mouvement_stock_atomique', {
+      p_company_id: companyId, p_stock_id: req.params.id,
+      p_mouvements_avant: stockRes.data.mouvements, p_quantite_avant: stockRes.data.quantite_actuelle,
+      p_prix_avant: stockRes.data.prix_unitaire, p_mouvements_apres: mouvementsRestants,
+      p_quantite_apres: nouvelleQuantite, p_prix_apres: stockRes.data.prix_unitaire, p_finance: null,
+    });
+    if (saved.error?.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_mouvements_atomiques.sql dans Supabase.' });
+    if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
+    if (saved.error) return res.status(500).json({ message: saved.error.message });
     return res.json(mapStockRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
