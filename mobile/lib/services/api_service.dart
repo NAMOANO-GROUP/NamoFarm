@@ -387,8 +387,10 @@ class ApiService {
         int? year,
         DateTime? dateFrom,
         DateTime? dateTo,
+        bool inclureMasques = false,
     }) async {
         final query = <String, String>{'limit': '$limit'};
+        if (!inclureMasques) query['visiblesSeulement'] = 'true';
         if (period != null && period.isNotEmpty) query['period'] = period;
         if (source != null && source.isNotEmpty) query['source'] = source;
         if (sources != null && sources.isNotEmpty) query['sources'] = sources.join(',');
@@ -406,8 +408,12 @@ class ApiService {
   static Future<Map<String, dynamic>> creerApprovisionnementTresorerie(Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/finance/approvisionnements', body: data), accepted: const [201]));
 
-    static Future<void> effacerHistoriqueMouvementsTresorerie() async {
-        _ensureSuccess(await _delete('/finance/mouvements'));
+    static Future<void> masquerHistoriqueMouvementsTresorerie() async {
+        _ensureSuccess(await _post('/finance/mouvements/historique/masquer'));
+    }
+
+    static Future<void> retablirHistoriqueMouvementsTresorerie() async {
+        _ensureSuccess(await _post('/finance/mouvements/historique/retablir'));
     }
 
     static Future<void> supprimerMouvementTresorerie(String id) async {

@@ -53,6 +53,8 @@ class _FakeFinance extends FinanceProvider {
   final List<Map<String, dynamic>> depenses = [];
   final List<Map<String, dynamic>> apports = [];
   List<String>? sourcesDemandees;
+  int historiquesMasques = 0;
+  int historiquesRetablis = 0;
 
   @override
   bool get accueilCharge => true;
@@ -93,6 +95,18 @@ class _FakeFinance extends FinanceProvider {
   Future<bool> ajouterApprovisionnement(Map<String, dynamic> payload) async {
     apports.add(payload);
     return true;
+  }
+
+  @override
+  Future<String?> masquerHistoriqueMouvements() async {
+    historiquesMasques++;
+    return null;
+  }
+
+  @override
+  Future<String?> retablirHistoriqueMouvements() async {
+    historiquesRetablis++;
+    return null;
   }
 
   final couts = <String, Map<String, dynamic>>{};
@@ -279,6 +293,32 @@ void main() {
 
   group('Écrans Finance', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
+
+    testWidgets('historique masqué et réaffiché avec confirmation', (tester) async {
+      _telephone(tester);
+      final finance = _FakeFinance();
+      await tester.pumpWidget(_app(finance));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Plus d’options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Masquer l’historique'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ils restent dans le solde et les rapports'), findsOneWidget);
+      await tester.tap(find.text('Masquer'));
+      await tester.pumpAndSettle();
+      expect(finance.historiquesMasques, 1);
+      expect(find.text('Historique masqué'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Plus d’options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Réafficher l’historique masqué'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Réafficher'));
+      await tester.pumpAndSettle();
+      expect(finance.historiquesRetablis, 1);
+      expect(find.text('Historique réaffiché'), findsOneWidget);
+    });
 
     testWidgets('Accueil sur téléphone : solde, mois en cours, conseils et postes', (tester) async {
       _telephone(tester);

@@ -115,7 +115,9 @@ class FinanceProvider with ChangeNotifier {
       essai(ApiService.getBandesHistorique),
       for (final m in mois)
         essai(
-          () => ApiService.getMouvementsTresorerie(limit: 1000, dateFrom: m, dateTo: DateTime(m.year, m.month + 1, 0)),
+          () => ApiService.getMouvementsTresorerie(
+            limit: 1000, dateFrom: m, dateTo: DateTime(m.year, m.month + 1, 0), inclureMasques: true,
+          ),
         ),
     ]);
     if (seq != _accueilSeq) return;
@@ -351,18 +353,25 @@ class FinanceProvider with ChangeNotifier {
     }
   }
 
-  Future<bool> effacerHistoriqueMouvements() async {
+  Future<String?> _changerVisibiliteHistorique(Future<void> Function() action) async {
     try {
       _lastError = null;
-      await ApiService.effacerHistoriqueMouvementsTresorerie();
+      await action();
       await _rafraichir();
-      return true;
+      if (_lastError != null) return 'Action enregistrée, mais actualisation impossible : $_lastError';
+      return null;
     } catch (e) {
       _lastError = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
-      return false;
+      return _lastError;
     }
   }
+
+  Future<String?> masquerHistoriqueMouvements() =>
+      _changerVisibiliteHistorique(ApiService.masquerHistoriqueMouvementsTresorerie);
+
+  Future<String?> retablirHistoriqueMouvements() =>
+      _changerVisibiliteHistorique(ApiService.retablirHistoriqueMouvementsTresorerie);
 
   Future<bool> supprimerMouvement(String id) async {
     try {

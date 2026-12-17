@@ -69,7 +69,7 @@ supabase.getAdminClient = () => ({
 
 const app = express();
 app.use(express.json());
-app.use((req, res, next) => { req.user = { id: 'user', role: 'admin' }; next(); });
+app.use((req, res, next) => { req.user = { id: 'user', role: req.get('x-test-role') || 'admin' }; next(); });
 app.use('/finance', require('../routes/finance'));
 app.use('/stocks', require('../routes/stocks'));
 app.use('/cheptel', require('../routes/cheptel'));
@@ -170,6 +170,62 @@ test('masquage des commandes sans suppression des données', async () => {
   assert.equal(tables.commandes[0].historique_masque, true);
   assert.equal(calls.some((c) => c.type === 'delete'), false);
   assert.deepEqual(await (await request('/commandes')).json(), []);
+});
+
+test('masquage et restauration Finance préservent les calculs, les nouvelles écritures et les autres entreprises', async () => {
+  tables.tresorerie_mouvements = [
+    { id: '1', company_id: 'company', nature: 'entree', source: 'vente', montant: 100, date_mouvement: '2020-01-01', historique_masque: false },
+    { id: '9', company_id: 'autre', nature: 'sortie', montant: 900, date_mouvement: '2020-01-01', historique_masque: false },
+  ];
+  assert.equal((await request('/finance/mouvements/historique/masquer', 'POST')).status, 200);
+  assert.equal(tables.tresorerie_mouvements.length, 2);
+  assert.equal(tables.tresorerie_mouvements[0].historique_masque, true);
+  assert.equal(tables.tresorerie_mouvements[1].historique_masque, false);
+  assert.equal(calls.some((c) => c.type === 'delete'), false);
+  assert.deepEqual(await (await request('/finance/mouvements?visiblesSeulement=true')).json(), []);
+  assert.equal((await (await request('/finance/mouvements')).json()).length, 1);
+  assert.equal((await (await request('/finance/solde')).json()).soldeCaisse, 100);
+  tables.tresorerie_mouvements.push({
+    id: '2', company_id: 'company', nature: 'sortie', source: 'depense', montant: 20,
+    date_mouvement: '2020-02-01', historique_masque: false,
+  });
+  const journal = await (await request('/finance/mouvements?visiblesSeulement=true')).json();
+  assert.deepEqual(journal.map((m) => m._id), ['2']);
+  const csv = await (await request('/finance/mouvements/export.csv')).text();
+  assert.match(csv, /"2"/);
+  assert.doesNotMatch(csv, /"1"/);
+  assert.equal((await (await request('/finance/solde')).json()).soldeCaisse, 80);
+  assert.equal((await request('/finance/mouvements/historique/retablir', 'POST')).status, 200);
+  assert.equal((await (await request('/finance/mouvements?visiblesSeulement=true')).json()).length, 2);
+  assert.equal((await (await request('/finance/solde')).json()).soldeCaisse, 80);
+});
+
+test('ancienne commande d’effacement masque sans détruire et reste réservée aux administrateurs', async () => {
+  tables.tresorerie_mouvements = [
+    { id: '1', company_id: 'company', historique_masque: false },
+  ];
+  const refus = await fetch(url + '/finance/mouvements', { method: 'DELETE', headers: { 'x-test-role': 'viewer' } });
+  assert.equal(refus.status, 403);
+  const refusRestauration = await fetch(url + '/finance/mouvements/historique/retablir', {
+    method: 'POST', headers: { 'x-test-role': 'viewer' },
+  });
+  assert.equal(refusRestauration.status, 403);
+  assert.equal(tables.tresorerie_mouvements[0].historique_masque, false);
+  assert.equal((await request('/finance/mouvements', 'DELETE')).status, 200);
+  assert.equal(tables.tresorerie_mouvements.length, 1);
+  assert.equal(tables.tresorerie_mouvements[0].historique_masque, true);
+});
+
+test('une migration Finance absente est signalée sans effacer de données', async () => {
+  tables.tresorerie_mouvements = [{ id: '1', company_id: 'company', historique_masque: false }];
+  tableErrors.tresorerie_mouvements = { code: '42703', message: 'column historique_masque does not exist' };
+  const res = await request('/finance/mouvements/historique/masquer', 'POST');
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).message, /add_masquage_finance.sql/);
+  assert.equal(tables.tresorerie_mouvements.length, 1);
+  assert.equal(tables.tresorerie_mouvements[0].historique_masque, false);
+  const journal = await request('/finance/mouvements?visiblesSeulement=true');
+  assert.equal(journal.status, 503);
 });
 
 test('masquage du stock conserve les mouvements et la quantité', async () => {

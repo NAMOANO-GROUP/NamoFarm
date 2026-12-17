@@ -91,6 +91,7 @@ create table if not exists public.tresorerie_mouvements (
   reference_id text,
   externe_cle text,
   commentaire text,
+  historique_masque boolean not null default false,
   created_at timestamptz not null default now()
 );
 

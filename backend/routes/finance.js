@@ -8,6 +8,15 @@ const { lireToutesPages } = require('../services/pagination');
 const router = express.Router();
 const COMMANDES_COMPANY_COLUMNS = ['company_id', 'companyId'];
 
+function erreurMasquageFinance(res, error) {
+  const message = (error?.message || '').toString().toLowerCase();
+  if (message.includes('historique_masque')
+      && (['42703', 'PGRST204'].includes(error?.code) || /does not exist|could not find/.test(message))) {
+    return res.status(503).json({ message: 'Exécutez le script SQL add_masquage_finance.sql dans Supabase.' });
+  }
+  return res.status(500).json({ message: error.message });
+}
+
 function csvEscape(value) {
   const raw = value == null ? '' : String(value);
   return `"${raw.replace(/"/g, '""')}"`;
@@ -738,6 +747,7 @@ router.get('/mouvements', requirePermission('finance.read'), async (req, res) =>
       .order('date_mouvement', { ascending: false })
       .order('created_at', { ascending: false });
 
+    if (req.query.visiblesSeulement === 'true') query = query.eq('historique_masque', false);
     if (fromDate) query = query.gte('date_mouvement', fromDate.toISOString());
     if (toDate) query = query.lte('date_mouvement', toDate.toISOString());
 
@@ -751,7 +761,7 @@ router.get('/mouvements', requirePermission('finance.read'), async (req, res) =>
     query = query.limit(limit);
 
     const { data, error } = await query;
-    if (error) return res.status(500).json({ message: error.message });
+    if (error) return erreurMasquageFinance(res, error);
 
     const filtered = (data || []).filter((row) => inWeekdays(row.date_mouvement, weekdays));
     return res.json(filtered.map(mapMouvement));
@@ -813,7 +823,7 @@ router.get('/mouvements/export.csv', requirePermission('finance.read'), async (r
     if (dateTo) toDate = dateTo;
 
     const { data, error } = await lireToutesPages(() => {
-      let query = api.from('tresorerie_mouvements').select('*').eq('company_id', companyId);
+      let query = api.from('tresorerie_mouvements').select('*').eq('company_id', companyId).eq('historique_masque', false);
       if (fromDate) query = query.gte('date_mouvement', fromDate.toISOString());
       if (toDate) query = query.lte('date_mouvement', toDate.toISOString());
       if (sourcesRaw) {
@@ -824,7 +834,7 @@ router.get('/mouvements/export.csv', requirePermission('finance.read'), async (r
       }
       return query;
     });
-    if (error) return res.status(500).json({ message: error.message });
+    if (error) return erreurMasquageFinance(res, error);
 
     const filtered = (data || []).filter((row) => inWeekdays(row.date_mouvement, weekdays))
       .sort((a, b) => new Date(b.date_mouvement) - new Date(a.date_mouvement)
@@ -1152,21 +1162,26 @@ router.delete('/mouvements/:id', requireAdmin, async (req, res) => {
   }
 });
 
-router.delete('/mouvements', requireAdmin, async (req, res) => {
+async function changerMasquageHistorique(req, res, masquer) {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const deleted = await api
+    const updated = await api
       .from('tresorerie_mouvements')
-      .delete()
-      .eq('company_id', companyId);
+      .update({ historique_masque: masquer })
+      .eq('company_id', companyId)
+      .eq('historique_masque', !masquer);
 
-    if (deleted.error) return res.status(500).json({ message: deleted.error.message });
-    return res.json({ message: 'Historique des mouvements supprimé', deletedCount: 0 });
+    if (updated.error) return erreurMasquageFinance(res, updated.error);
+    return res.json({ message: masquer ? 'Historique des mouvements masqué' : 'Historique des mouvements réaffiché' });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
-});
+}
+
+router.post('/mouvements/historique/masquer', requireAdmin, (req, res) => changerMasquageHistorique(req, res, true));
+router.post('/mouvements/historique/retablir', requireAdmin, (req, res) => changerMasquageHistorique(req, res, false));
+router.delete('/mouvements', requireAdmin, (req, res) => changerMasquageHistorique(req, res, true));
 
 module.exports = router;

@@ -46,14 +46,19 @@ Routes sous `/api/finance` (`routes/finance.js`).
 - Le solde actuel exclut les mouvements futurs ; le chiffre d'affaires des rapports comprend les commandes payées.
 - Le masquage des historiques de commandes et de stock conserve les données nécessaires aux calculs. Les mouvements
   financiers liés à une opération ne peuvent pas être modifiés ou supprimés directement dans Finance.
+- Le masquage de l'historique Finance concerne le journal et son export CSV, pas les calculs. Les administrateurs
+  peuvent réafficher les mouvements masqués. Pour préserver les calculs des anciennes applications, `GET /mouvements`
+  renvoie tout par défaut ; le journal utilise `visiblesSeulement=true`. Les anciennes applications doivent être
+  actualisées pour que le masquage soit visible dans leur journal.
 
 Avant le déploiement, exécuter dans le SQL Editor Supabase :
 1. `scripts/sql/add_correction_suivi_atomique.sql` s'il n'a pas déjà été exécuté.
 2. `scripts/sql/add_masquage_historiques.sql`.
 3. `scripts/sql/add_mouvements_atomiques.sql`.
+4. `scripts/sql/add_masquage_finance.sql`.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
-explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Le bouton
-Finance « effacer l'historique » reste destructif et ne doit pas être utilisé pour masquer les écritures.
+explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le
+backend corrigé avant l'application : les anciennes versions du backend suppriment les mouvements lors de l'effacement.
 
 Tests : `npm test`.

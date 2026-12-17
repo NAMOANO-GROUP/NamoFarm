@@ -39,26 +39,30 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     super.dispose();
   }
 
-  Future<void> _effacerHistorique() async {
+  Future<void> _changerVisibiliteHistorique({required bool masquer}) async {
     final provider = context.read<FinanceProvider>();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Effacer tout l’historique ?'),
-        content: const Text('Tous les mouvements de trésorerie seront supprimés. Cette action est irréversible.'),
+        title: Text(masquer ? 'Masquer l’historique ?' : 'Réafficher l’historique masqué ?'),
+        content: Text(masquer
+            ? 'Tous les mouvements actuels seront masqués du journal et du CSV, même hors des filtres. '
+                'Ils restent dans le solde et les rapports et pourront être réaffichés.'
+            : 'Les mouvements masqués réapparaîtront dans le journal et le CSV selon les filtres choisis.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Effacer'),
+            child: Text(masquer ? 'Masquer' : 'Réafficher'),
           ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
-    final done = await provider.effacerHistoriqueMouvements();
-    if (mounted) financeSnack(context, done ? 'Historique effacé' : 'Suppression impossible');
+    final erreur = masquer
+        ? await provider.masquerHistoriqueMouvements()
+        : await provider.retablirHistoriqueMouvements();
+    if (mounted) financeSnack(context, erreur ?? (masquer ? 'Historique masqué' : 'Historique réaffiché'));
   }
 
   void _menu(String action) {
@@ -82,8 +86,10 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
           ),
           label: 'Mouvements de trésorerie',
         );
-      case 'effacer':
-        _effacerHistorique();
+      case 'masquer':
+        _changerVisibiliteHistorique(masquer: true);
+      case 'retablir':
+        _changerVisibiliteHistorique(masquer: false);
     }
   }
 
@@ -114,11 +120,20 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
               ),
               if (admin)
                 const PopupMenuItem(
-                  value: 'effacer',
+                  value: 'masquer',
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.delete_sweep_outlined, color: Colors.red),
-                    title: Text('Effacer l’historique', style: TextStyle(color: Colors.red)),
+                    leading: Icon(Icons.visibility_off_outlined),
+                    title: Text('Masquer l’historique'),
+                  ),
+                ),
+              if (admin)
+                const PopupMenuItem(
+                  value: 'retablir',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.visibility_outlined),
+                    title: Text('Réafficher l’historique masqué'),
                   ),
                 ),
             ],
