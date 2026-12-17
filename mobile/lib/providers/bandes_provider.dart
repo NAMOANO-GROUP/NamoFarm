@@ -4,6 +4,8 @@ import '../models/bande.dart';
 import '../services/api_service.dart';
 
 class BandesProvider with ChangeNotifier {
+  Future<List<dynamic>> getSuivis(String bandeId) => ApiService.getSuivis(bandeId);
+
   List<Bande> _bandesActives = [];
   List<Bande> _bandesHistorique = [];
   bool _isLoading = false;
@@ -176,6 +178,29 @@ class BandesProvider with ChangeNotifier {
       debugPrint('Erreur: $e');
       return false;
     }
+  }
+
+  /// Corrige une saisie ; renvoie le message d'erreur, ou null si c'est enregistré.
+  Future<String?> modifierSaisieSuivi(String bandeId, String suiviId, Map<String, dynamic> data) async {
+    try {
+      await ApiService.modifierSaisieSuivi(bandeId, suiviId, data);
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+    await Future.wait([chargerBandesActives(), chargerHistorique()]);
+    return null;
+  }
+
+  /// Supprime une saisie. `stockInchange` : l'aliment n'a pas pu être remis en stock automatiquement.
+  Future<({String? erreur, bool stockInchange})> supprimerSaisieSuivi(String bandeId, String suiviId, String revision) async {
+    Map<String, dynamic> r;
+    try {
+      r = await ApiService.supprimerSaisieSuivi(bandeId, suiviId, revision);
+    } catch (e) {
+      return (erreur: e.toString().replaceFirst('Exception: ', ''), stockInchange: false);
+    }
+    await Future.wait([chargerBandesActives(), chargerHistorique()]);
+    return (erreur: null, stockInchange: r['stockInchange'] == true);
   }
 
   Future<String?> supprimerRelevePoids(String bandeId, String suiviId) async {

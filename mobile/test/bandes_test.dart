@@ -7,6 +7,7 @@ import 'package:namofarm/providers/auth_provider.dart';
 import 'package:namofarm/providers/bandes_provider.dart';
 import 'package:namofarm/screens/bandes/bande_actions.dart';
 import 'package:namofarm/screens/bandes/bande_detail_screen.dart';
+import 'package:namofarm/screens/bandes/saisie_suivi_dialog.dart';
 import 'package:namofarm/screens/bandes_screen.dart';
 import 'package:namofarm/utils/bande_kpis.dart';
 import 'package:provider/provider.dart';
@@ -62,6 +63,30 @@ class _FakeBandes extends BandesProvider {
   List<Bande> _actives;
   List<Bande> _historique;
   final List<String> fermees = [];
+  final Map<String, Map<String, dynamic>> corrections = {};
+  final List<String> supprimees = [];
+  Object? erreurSuivis;
+
+  @override
+  Future<List<dynamic>> getSuivis(String bandeId) async {
+    if (erreurSuivis != null) throw erreurSuivis!;
+    final bande = [..._actives, ..._historique].firstWhere((b) => b.id == bandeId);
+    return [
+      for (final s in bande.suiviJournalier) {...s.toJson(), '_id': s.id, '_revision': 'revision-test', 'date': s.date.toIso8601String()},
+    ];
+  }
+
+  @override
+  Future<String?> modifierSaisieSuivi(String bandeId, String suiviId, Map<String, dynamic> data) async {
+    corrections[suiviId] = data;
+    return null;
+  }
+
+  @override
+  Future<({String? erreur, bool stockInchange})> supprimerSaisieSuivi(String bandeId, String suiviId, String revision) async {
+    supprimees.add(suiviId);
+    return (erreur: null, stockInchange: false);
+  }
 
   @override
   List<Bande> get bandesActives => _actives;
@@ -347,6 +372,82 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Peser 6 sujets'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Journal : toucher une saisie pour corriger la mortalité et le texte, ou la supprimer', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _size(tester, const Size(1200, 1000));
+    final bande = _bande(ouverture: _jour(-30), suivis: [
+      SuiviJournalier(id: 's-mort', date: _jour(-2).add(const Duration(hours: 9)), mortaliteJour: 3, observations: 'canni'),
+    ]);
+    final bandes = _FakeBandes(actives: [bande]);
+    await tester.pumpWidget(_app(BandeDetailScreen(bande: bande), bandes: bandes));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Journal'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Mortalité : 3 sujet(s)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Modifier la mortalité'), findsOneWidget);
+    expect(find.byKey(const ValueKey('saisie-aliment')), findsNothing, reason: 'seuls les champs de la saisie');
+    await tester.enterText(find.byKey(const ValueKey('saisie-morts')), '2');
+    await tester.enterText(find.byKey(const ValueKey('saisie-observations')), 'cannibalisme');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(bandes.corrections['s-mort']?['mortaliteJour'], 2);
+    expect(bandes.corrections['s-mort']?['observations'], 'cannibalisme');
+    expect(find.text('Modifier la mortalité'), findsNothing);
+
+    await tester.tap(find.text('Mortalité : 3 sujet(s)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Supprimer'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rendus à l’effectif'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Supprimer'));
+    await tester.pumpAndSettle();
+    expect(bandes.supprimees, ['s-mort']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Une erreur de chargement interdit la modification depuis le journal', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _size(tester, const Size(1200, 1000));
+    final bande = _bande(ouverture: _jour(-30), suivis: [
+      SuiviJournalier(id: 's1', date: _jour(-2), mortaliteJour: 3),
+    ]);
+    final bandes = _FakeBandes(actives: [bande])..erreurSuivis = Exception('réseau indisponible');
+    await tester.pumpWidget(_app(BandeDetailScreen(bande: bande), bandes: bandes));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Journal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mortalité : 3 sujet(s)'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Impossible de charger la saisie'), findsOneWidget);
+    expect(find.text('Modifier la mortalité'), findsNothing);
+    expect(bandes.supprimees, isEmpty);
+  });
+
+  testWidgets('Une ligne partielle charge la saisie mixte avant suppression', (tester) async {
+    _size(tester, const Size(1200, 1000));
+    final date = _jour(-2);
+    final bande = _bande(ouverture: _jour(-30), suivis: [
+      SuiviJournalier(id: 'mixte', date: date, mortaliteJour: 3, alimentationKg: 10, poidsMotenG: 200),
+    ]);
+    final bandes = _FakeBandes(actives: [bande]);
+    await tester.pumpWidget(_app(Builder(builder: (context) => Scaffold(
+      body: TextButton(
+        onPressed: () => showModifierSaisieDepuisLigne(context, bande.id!, {'id': 'mixte', 'date': date.toIso8601String(), 'poidsMotenG': 200}),
+        child: const Text('Ouvrir'),
+      ),
+    )), bandes: bandes));
+    await tester.tap(find.text('Ouvrir'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saisie-morts')), findsOneWidget);
+    expect(find.byKey(const ValueKey('saisie-aliment')), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Supprimer'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('L’aliment sera remis en stock'), findsOneWidget);
+    expect(find.textContaining('Le relevé de poids sera supprimé'), findsOneWidget);
   });
 
   testWidgets('Comparer : courbes et classement par IEP', (tester) async {

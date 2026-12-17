@@ -21,6 +21,7 @@ import '../suivi_screen.dart';
 import '../todo/todo_dialog.dart';
 import '../todo/todo_modeles_sheet.dart';
 import 'bande_actions.dart';
+import 'saisie_suivi_dialog.dart';
 
 /// Onglets de la fiche bande.
 enum BandeOnglet { apercu, courbes, journal, sante, taches, finances }
@@ -230,6 +231,7 @@ class _JournalView extends StatelessWidget {
             color: color,
             title: mort ? 'Mortalité : ${s.mortaliteJour} sujet(s)' : 'Saisie J${_age(s.date)}',
             body: [parts.join(' · '), if (s.observations.isNotEmpty) s.observations].where((t) => t.isNotEmpty).join('\n'),
+            onTap: (s.id ?? '').isEmpty || bande.id == null ? null : () => showModifierSaisieDialog(context, bande.id!, s),
           );
         }(),
       for (final e in bande.evenementsSante)

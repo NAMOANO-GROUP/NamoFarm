@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/bande.dart';
+import 'bandes/saisie_suivi_dialog.dart';
 import '../providers/bandes_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/iso_calendar_picker.dart';
@@ -56,6 +57,11 @@ class _MortaliteScreenState extends State<MortaliteScreen> {
       if (!mounted) return;
       setState(() => _historique = []);
     }
+  }
+
+  Future<void> _modifierSaisie(Map<String, dynamic> row) async {
+    final changed = await showModifierSaisieDepuisLigne(context, widget.bande.id!, row);
+    if (changed && mounted) await _chargerHistorique();
   }
 
   Future<void> _enregistrer() async {
@@ -152,6 +158,8 @@ class _MortaliteScreenState extends State<MortaliteScreen> {
                 children: _historique.map((row) {
                   final date = row['date'] != null ? DateTime.tryParse(row['date'].toString()) : null;
                   return ListTile(
+                    onTap: () => _modifierSaisie(row),
+                    trailing: const Icon(Icons.edit_outlined, size: 20),
                     leading: const Icon(Icons.health_and_safety, color: Colors.redAccent),
                     title: Text('Mortalité: ${(row['mortaliteJour'] ?? 0).toString()}'),
                     subtitle: Text(

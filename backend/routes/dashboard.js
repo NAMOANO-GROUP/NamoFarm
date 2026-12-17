@@ -3,6 +3,9 @@ const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requireAnyPermission } = require('../middleware/auth');
 const { withDefaultReferences } = require('../config/default_references');
+const { suiviParJour, tendancesRecentes } = require('../services/suivi_par_jour');
+const { effectifParJour } = require('../services/effectif_par_jour');
+const { ACTION_EFFECTIF } = require('../services/ventes_bandes');
 
 const router = express.Router();
 
@@ -322,22 +325,11 @@ router.get('/bandes/:id/suivi', requireAnyPermission(['dashboard.sales', 'dashbo
     const configRes = await api.from('app_config').select('referencestheoriques').eq('key', 'main').maybeSingle();
     const references = withDefaultReferences(configRes.error ? {} : configRes.data?.referencestheoriques);
 
-    const growth = toArray(bande.suiviJournalier).map((s, idx) => {
-      const avg = Number(s.poidsMotenG || 0);
-      return {
-        age: idx + 1,
-        poids: avg,
-        poidsMin: Number(s.poidsMinG != null ? s.poidsMinG : avg) || 0,
-        poidsMax: Number(s.poidsMaxG != null ? s.poidsMaxG : avg) || 0,
-        date: s.date,
-      };
-    });
-    const conso = toArray(bande.suiviJournalier).map((s, idx) => ({
-      age: idx + 1,
-      alimentKg: Number(s.alimentationKg || 0),
-      cumulKg: toArray(bande.suiviJournalier).slice(0, idx + 1).reduce((sum, i) => sum + Number(i.alimentationKg || 0), 0),
-      date: s.date,
-    }));
+    // Abscisse = âge réel de la bande à la date de chaque saisie (et non le numéro de la saisie).
+    const currentAge = Math.max(Number(bande.ageJours || 0), 0);
+    const jours = suiviParJour(bande.dateOuverture, bande.suiviJournalier).filter((j) => j.age <= currentAge);
+    const growth = jours.map((j) => ({ age: j.age, poids: j.poids, poidsMin: j.poidsMin, poidsMax: j.poidsMax, date: j.date }));
+    const conso = jours.map((j) => ({ age: j.age, alimentKg: j.alimentKg, cumulKg: j.cumulKg, date: j.date }));
 
     const refType = references[bande.typeVolaille] || references.autre || { dureeJours: 45, poidsFinalG: 2500, consoTotaleKgParTete: 5.0 };
     const dureeRef = Number(refType.dureeJours || bande.dureeElevageJours || 45);
@@ -345,7 +337,8 @@ router.get('/bandes/:id/suivi', requireAnyPermission(['dashboard.sales', 'dashbo
     const consoTotaleRef = Number(refType.consoTotaleKgParTete || 5.0) * Number(bande.nombreInitial || 0);
     const courbeTheorique = Array.isArray(refType.courbeTheorique) ? refType.courbeTheorique : [];
     const maxAgeCourbe = courbeTheorique.reduce((max, p) => Math.max(max, Number(p?.age || 0)), 0);
-    const maxAge = Math.max(growth.length, dureeRef, Number(bande.ageJours || 0), maxAgeCourbe);
+    const dernierJour = jours.length ? jours[jours.length - 1].age : 0;
+    const maxAge = Math.max(dernierJour, dureeRef, Number(bande.ageJours || 0), maxAgeCourbe);
 
     const theoriqueGrowth = Array.from({ length: maxAge }, (_, idx) => {
       const age = idx + 1;
@@ -370,18 +363,29 @@ router.get('/bandes/:id/suivi', requireAnyPermission(['dashboard.sales', 'dashbo
       }
     }
 
-    const mortaliteJour = toArray(bande.suiviJournalier).map((s, idx) => ({ age: idx + 1, mortalite: Number(s.mortaliteJour || 0), date: s.date }));
+    const mortaliteJour = jours.filter((j) => j.mortalite > 0).map((j) => ({ age: j.age, mortalite: j.mortalite, date: j.date }));
     const mortaliteCumulee = bande.nombreInitial > 0 ? ((bande.mortaliteTotale / bande.nombreInitial) * 100) : 0;
 
-    const recent = toArray(bande.suiviJournalier).slice(-3);
-    const dailyGains = [];
-    for (let i = 1; i < recent.length; i += 1) dailyGains.push(Number(recent[i].poidsMotenG || 0) - Number(recent[i - 1].poidsMotenG || 0));
-    const avgGainPoids = dailyGains.length ? dailyGains.reduce((a, b) => a + b, 0) / dailyGains.length : 0;
-    const avgConsoJour = recent.length ? recent.reduce((s, r) => s + Number(r.alimentationKg || 0), 0) / recent.length : 0;
-    const avgMortaliteJour = recent.length ? recent.reduce((s, r) => s + Number(r.mortaliteJour || 0), 0) / recent.length : 0;
+    // Sorties tracées par les commandes payées de la bande (pour les aires vivants / vendus / morts).
+    const ventesRes = await api.from('commandes').select('historique_actions').eq('company_id', companyId).eq('bande_id', bande._id);
+    if (ventesRes.error) return res.status(500).json({ message: ventesRes.error.message });
+    const ventes = (ventesRes.data || [])
+      .flatMap((c) => toArray(c.historique_actions))
+      .filter((h) => h && h.action === ACTION_EFFECTIF)
+      .map((h) => ({ date: h.date, quantite: Number(h.quantite || 0) }));
+    const effectif = effectifParJour(bande, ventes, currentAge);
 
-    const currentAge = growth.length;
-    const currentPoids = growth.length ? growth[growth.length - 1].poids : Number(bande.poidsArriveeG || 0);
+    const tendances = tendancesRecentes(jours, currentAge);
+    const avgGainPoids = tendances.gainJour;
+    const avgConsoJour = tendances.consoJour;
+    const avgMortaliteJour = tendances.mortaliteJour;
+
+    const pesees = jours.filter((j) => j.poids > 0);
+    const dernierePesee = pesees.length ? pesees[pesees.length - 1] : null;
+    // Poids estimé aujourd'hui à partir de la dernière pesée et du gain récent.
+    const currentPoids = dernierePesee
+      ? dernierePesee.poids + avgGainPoids * (currentAge - dernierePesee.age)
+      : Number(bande.poidsArriveeG || 0);
     const currentConsoCumul = conso.length ? conso[conso.length - 1].cumulKg : 0;
     const forecast7j = Array.from({ length: 7 }, (_, idx) => {
       const day = idx + 1;
@@ -448,10 +452,11 @@ router.get('/bandes/:id/suivi', requireAnyPermission(['dashboard.sales', 'dashbo
     return res.json({
       bande: { id: bande._id, nom: bande.nom, batiment: bande.batiment, statut: bande.statut },
       growth,
-      theoriqueGrowth,
+      theoriqueGrowth: theoriqueGrowth.filter((p) => p.age <= currentAge),
       conso,
-      theoriqueConso,
+      theoriqueConso: theoriqueConso.filter((p) => p.age <= currentAge),
       mortaliteJour,
+      effectif,
       forecast7j,
       eventsPrevisionnels,
       performance,

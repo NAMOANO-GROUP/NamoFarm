@@ -1,3 +1,4 @@
+import '../widgets/bandes/effectif_chart.dart';
 import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
@@ -61,7 +62,10 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
     final theoriqueGrowth = data!['theoriqueGrowth'] as List<dynamic>? ?? const [];
     final conso = data!['conso'] as List<dynamic>;
     final theoriqueConso = data!['theoriqueConso'] as List<dynamic>? ?? const [];
-    final mortality = data!['mortaliteJour'] as List<dynamic>;
+    final effectif = (data!['effectif'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => JourEffectif.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
     final forecast7j = data!['forecast7j'] as List<dynamic>? ?? const [];
     final eventsPrevisionnels = data!['eventsPrevisionnels'] as List<dynamic>? ?? const [];
     final perf = data!['performance'] as Map<String, dynamic>;
@@ -87,7 +91,19 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
               _LegendItem('Théorique', Colors.blueGrey),
             ],
           ),
-          _cardChart('Mortalité par jour', _barChart(mortality, 'mortalite', Colors.red, yUnit: 'têtes/jour')),
+          _cardChart(
+            'Effectif de la bande',
+            effectif.isEmpty
+                ? const Center(child: Text('Historique incomplet ou incohérent : impossible de reconstituer l’évolution des effectifs.'))
+                : EffectifChart(jours: effectif),
+            sousTitre: resumeEffectif(effectif),
+            legend: [
+              const _LegendItem('Vivants', couleurVivants),
+              if (effectif.any((j) => j.vendus > 0)) const _LegendItem('Vendus', couleurVendus),
+              const _LegendItem('Morts', couleurMorts),
+              const _LegendItem('Effectif initial (pointillés)', Colors.white70),
+            ],
+          ),
           _forecastCard(forecast7j, eventsPrevisionnels),
         ],
       );
@@ -244,7 +260,7 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
     );
   }
 
-  Widget _cardChart(String title, Widget chart, {List<_LegendItem> legend = const []}) {
+  Widget _cardChart(String title, Widget chart, {List<_LegendItem> legend = const [], String? sousTitre}) {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -253,6 +269,10 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            if (sousTitre != null && sousTitre.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(sousTitre, key: const ValueKey('effectif-resume'), style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            ],
             if (legend.isNotEmpty) ...[
               const SizedBox(height: 8),
               Wrap(
@@ -346,6 +366,7 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
     // pour éviter le chevauchement des libellés sur petit écran.
     final allX = <double>[...spots.map((s) => s.x), ...secondSpots.map((s) => s.x), ...extraSpots.map((s) => s.x)];
     final maxX = allX.isEmpty ? 1.0 : allX.reduce((a, b) => a > b ? a : b);
+    final minX = allX.any((x) => x < 1) ? 0.0 : 1.0;
     final width = MediaQuery.of(context).size.width;
     final targetTicks = width < 360 ? 4 : (width < 500 ? 6 : 8);
     double xStep = maxX / targetTicks;
@@ -362,7 +383,7 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
 
     return LineChart(
       LineChartData(
-        minX: 1,
+        minX: minX,
         maxY: yMax,
         gridData: const FlGridData(show: true),
         borderData: FlBorderData(show: true),
@@ -387,7 +408,7 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
               interval: xStep,
               getTitlesWidget: (value, meta) {
                 // On ne dépasse pas le dernier jour réel.
-                if (value < 1 || value > maxX + 0.5) return const SizedBox.shrink();
+                if (value < minX || value > maxX + 0.5) return const SizedBox.shrink();
                 return Padding(
                   padding: const EdgeInsets.only(top: 2),
                   child: Text(value.toStringAsFixed(0), style: const TextStyle(fontSize: 9)),
@@ -424,65 +445,6 @@ class _BandeDashboardScreenState extends State<BandeDashboardScreen> {
               dashArray: [6, 4],
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _barChart(List<dynamic> raw, String yKey, Color color, {required String yUnit}) {
-    if (raw.isEmpty) return const Center(child: Text('Pas de données'));
-
-    final bars = <BarChartGroupData>[];
-    var maxAge = 0;
-    for (var i = 0; i < raw.length; i++) {
-      final age = (raw[i]['age'] ?? i).toInt();
-      if (age > maxAge) maxAge = age;
-      bars.add(
-        BarChartGroupData(
-          x: age,
-          barRods: [
-            BarChartRodData(toY: (raw[i][yKey] ?? 0).toDouble(), color: color, width: 8, borderRadius: BorderRadius.circular(3))
-          ],
-        ),
-      );
-    }
-
-    final step = maxAge > 40 ? 7 : maxAge > 20 ? 5 : maxAge > 10 ? 3 : 1;
-
-    return BarChart(
-      BarChartData(
-        barGroups: bars,
-        gridData: const FlGridData(show: true),
-        borderData: FlBorderData(show: true),
-        titlesData: FlTitlesData(
-          leftTitles: AxisTitles(
-            axisNameWidget: Text(yUnit, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 48,
-              getTitlesWidget: (value, meta) {
-                if (value == meta.min) return const SizedBox.shrink();
-                return Text(formatCompactNumber(value), style: const TextStyle(fontSize: 9));
-              },
-            ),
-          ),
-          bottomTitles: AxisTitles(
-            axisNameWidget: const Text('Jours', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 26,
-              getTitlesWidget: (value, meta) {
-                final v = value.toInt();
-                if (v != 1 && v % step != 0) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text('$v', style: const TextStyle(fontSize: 9)),
-                );
-              },
-            ),
-          ),
-          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-        ),
       ),
     );
   }

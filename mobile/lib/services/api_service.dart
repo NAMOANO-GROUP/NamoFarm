@@ -151,6 +151,13 @@ class ApiService {
   static Future<List<dynamic>> getRelevesPoids(String bandeId) async =>
       List<dynamic>.from(_ensureSuccess(await _get('/bandes/$bandeId/poids')) ?? []);
 
+  /// Corrige une saisie du suivi (poids, aliment, mortalité, climat) ; l'effectif et le stock suivent.
+  static Future<Map<String, dynamic>> modifierSaisieSuivi(String bandeId, String suiviId, Map<String, dynamic> data) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _put('/bandes/$bandeId/suivi/$suiviId', body: data)));
+
+  static Future<Map<String, dynamic>> supprimerSaisieSuivi(String bandeId, String suiviId, String revision) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _delete('/bandes/$bandeId/suivi/$suiviId?revision=${Uri.encodeQueryComponent(revision)}')));
+
   static Future<void> supprimerRelevePoids(String bandeId, String suiviId) async {
     _ensureSuccess(await _delete('/bandes/$bandeId/poids/$suiviId'));
   }

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/bande.dart';
+import 'bandes/saisie_suivi_dialog.dart';
 import '../providers/bandes_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/iso_calendar_picker.dart';
@@ -92,6 +93,11 @@ class _PoidsScreenState extends State<PoidsScreen> {
       _obsCtrl.clear();
       await _chargerHistorique();
     }
+  }
+
+  Future<void> _modifierSaisie(Map<String, dynamic> row) async {
+    final changed = await showModifierSaisieDepuisLigne(context, widget.bande.id!, row);
+    if (changed && mounted) await _chargerHistorique();
   }
 
   Future<void> _supprimerReleve(Map<String, dynamic> row) async {
@@ -285,10 +291,20 @@ class _PoidsScreenState extends State<PoidsScreen> {
                       ],
                     ),
                     isThreeLine: true,
-                    trailing: IconButton(
-                      tooltip: 'Supprimer ce relevé',
-                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                      onPressed: () => _supprimerReleve(row),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Modifier ce relevé',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _modifierSaisie(row),
+                        ),
+                        IconButton(
+                          tooltip: 'Supprimer ce relevé',
+                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                          onPressed: () => _supprimerReleve(row),
+                        ),
+                      ],
                     ),
                   );
                 }).toList(),

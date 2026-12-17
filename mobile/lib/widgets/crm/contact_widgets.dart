@@ -89,6 +89,9 @@ class TimelineEntry {
   final String? body;
   final String? meta;
 
+  /// Toucher la ligne (ex. corriger une saisie) ; une icône crayon l'indique.
+  final VoidCallback? onTap;
+
   const TimelineEntry({
     required this.date,
     required this.kind,
@@ -97,6 +100,7 @@ class TimelineEntry {
     required this.title,
     this.body,
     this.meta,
+    this.onTap,
   });
 }
 
@@ -131,7 +135,7 @@ class _TimelineTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return IntrinsicHeight(
+    final tile = IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -159,6 +163,10 @@ class _TimelineTile extends StatelessWidget {
                     children: [
                       Expanded(child: Text(entry.title, style: const TextStyle(fontWeight: FontWeight.w600))),
                       Text(formatHeure(entry.date), style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                      if (entry.onTap != null) ...[
+                        const SizedBox(width: 6),
+                        Icon(Icons.edit_outlined, size: 14, color: scheme.onSurfaceVariant),
+                      ],
                     ],
                   ),
                   if ((entry.body ?? '').isNotEmpty) ...[
@@ -176,6 +184,8 @@ class _TimelineTile extends StatelessWidget {
         ],
       ),
     );
+    if (entry.onTap == null) return tile;
+    return InkWell(borderRadius: BorderRadius.circular(8), onTap: entry.onTap, child: tile);
   }
 }
 

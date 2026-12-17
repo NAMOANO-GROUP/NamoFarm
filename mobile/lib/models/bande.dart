@@ -1,5 +1,6 @@
 class SuiviJournalier {
   final String? id;
+  final String? revision;
   final DateTime date;
   final double poidsMotenG;
   final int mortaliteJour;
@@ -13,6 +14,7 @@ class SuiviJournalier {
 
   SuiviJournalier({
     this.id,
+    this.revision,
     required this.date,
     this.poidsMotenG = 0,
     this.mortaliteJour = 0,
@@ -28,6 +30,7 @@ class SuiviJournalier {
   factory SuiviJournalier.fromJson(Map<String, dynamic> json) {
     return SuiviJournalier(
       id: json['_id'],
+      revision: json['_revision']?.toString(),
       date: DateTime.parse(json['date']),
       poidsMotenG: (json['poidsMotenG'] ?? 0).toDouble(),
       mortaliteJour: json['mortaliteJour'] ?? 0,

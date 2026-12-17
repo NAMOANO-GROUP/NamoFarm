@@ -3,7 +3,8 @@ const { chargerReferences, dureesParType } = require('../config/default_referenc
 const crypto = require('crypto');
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
-const { requireRole, requirePermission } = require('../middleware/auth');
+const { requireRole, requirePermission, hasPermission } = require('../middleware/auth');
+const { identifiantSuivi, revisionSuivi, permissionsSaisie, corrigerSaisie, effectifsApres, trouverMouvementAliment } = require('../services/suivi_saisies');
 const { isMissingColumnError } = require('../services/task_utils');
 
 const router = express.Router();
@@ -199,8 +200,8 @@ function mapBandeRow(row) {
   const mortaliteTotale = Number(row.mortalite_totale || 0);
   const tauxMortalite = nombreInitial > 0 ? ((mortaliteTotale / nombreInitial) * 100).toFixed(2) : '0.00';
 
-  const suiviJournalier = toArray(row.suivi_journalier).map((s) => ({
-    _id: s._id || crypto.randomUUID(),
+  const suiviJournalier = toArray(row.suivi_journalier).map((s, i) => ({
+    _id: identifiantSuivi(s, i),
     date: s.date || new Date().toISOString(),
     poidsMotenG: Number(s.poidsMotenG || 0),
     ...(s.poidsMinG != null ? { poidsMinG: Number(s.poidsMinG) } : {}),
@@ -726,8 +727,8 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
 
-    const suivis = toArray(bandeRow.suivi_journalier).map((s) => ({ ...s }));
-    const suiviIndex = suivis.findIndex((s) => String(s._id || '') === req.params.suiviId);
+    const suivis = toArray(bandeRow.suivi_journalier).map((s, i) => ({ ...s, _id: identifiantSuivi(s, i) }));
+    const suiviIndex = suivis.findIndex((s) => String(s._id) === req.params.suiviId);
     if (suiviIndex < 0) return res.status(404).json({ message: 'Relevé de suivi introuvable' });
 
     const suivi = suivis[suiviIndex];
@@ -838,6 +839,118 @@ router.put('/:id/suivi/:suiviId/alimentation', requirePermission('bandes.suivi.c
       return res.status(400).json({ message: saved.error.message });
     }
     return res.json(mapBandeRow(saved.data));
+  } catch (err) {
+    return res.status(400).json({ message: err.message });
+  }
+});
+
+// Correction (PUT) ou suppression (DELETE) d'une saisie du suivi : effectif de la bande et stock d'aliment recalculés.
+async function majSaisieSuivi(req, res, suppression) {
+  const api = getAdminClient();
+  const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+  const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
+  if (!bandeRow) return undefined;
+  const bande = mapBandeRow(bandeRow);
+  const suivis = toArray(bandeRow.suivi_journalier).map((s, i) => ({ ...s, _id: identifiantSuivi(s, i) }));
+  const indices = suivis.map((s, i) => String(s._id) === req.params.suiviId ? i : -1).filter((i) => i >= 0);
+  if (indices.length !== 1) return res.status(409).json({ message: 'Saisie introuvable ou identifiant ambigu : actualisez la bande.' });
+  const index = indices[0];
+  const revision = suppression ? req.query.revision : req.body?.revision;
+  if (!revision || revision !== revisionSuivi(toArray(bandeRow.suivi_journalier)[index])) {
+    return res.status(409).json({ message: 'La saisie a changé : actualisez-la avant de réessayer.' });
+  }
+  const avant = suivis[index];
+
+  let apres = null;
+  try {
+    if (!suppression) apres = corrigerSaisie(avant, req.body || {});
+  } catch (e) {
+    return res.status(400).json({ message: e.message });
+  }
+  if (!permissionsSaisie(avant, apres).every((p) => hasPermission(req, p))) {
+    return res.status(403).json({ message: 'Permission insuffisante' });
+  }
+  let effectifs;
+  try {
+    effectifs = effectifsApres(bande, avant, apres);
+  } catch (e) {
+    return res.status(400).json({ message: e.message });
+  }
+
+  // Aliment : la sortie de stock suit la quantité et la date corrigées (remise en stock si suppression).
+  let stockAvant = null;
+  let stockApres = null;
+  const kgAvant = Number(avant.alimentationKg || 0);
+  const kgApres = apres ? Number(apres.alimentationKg || 0) : 0;
+  const dateChange = apres && new Date(apres.date).getTime() !== new Date(avant.date).getTime();
+  if (kgAvant > 0 && (kgApres !== kgAvant || dateChange)) {
+    if (!avant.alimentationStockId) {
+      return res.status(409).json({ message: 'Stock d’origine inconnu : impossible de modifier la quantité, la date ou de supprimer cette saisie automatiquement.' });
+    }
+    const stockRes = await api.from('stocks').select('*').eq('company_id', companyId).eq('id', avant.alimentationStockId).maybeSingle();
+    if (stockRes.error) return res.status(400).json({ message: stockRes.error.message });
+    const mouvements = toArray(stockRes.data?.mouvements).map((m) => ({ ...m }));
+    const mi = stockRes.data ? trouverMouvementAliment(mouvements, avant, bande._id) : -1;
+    if (mi < 0) {
+      return res.status(409).json({ message: 'Sortie de stock introuvable ou ambiguë : correction automatique impossible.' });
+    } else {
+      const delta = kgApres - kgAvant;
+      const quantite = Number(stockRes.data.quantite_actuelle || 0);
+      if (delta > 0 && quantite < delta) return res.status(400).json({ message: 'Stock d’aliment insuffisant pour cette correction' });
+      if (suppression) {
+        mouvements.splice(mi, 1);
+      } else {
+        mouvements[mi] = { ...mouvements[mi], suiviId: avant._id, quantite: kgApres, date: apres.date };
+      }
+      stockAvant = stockRes.data;
+      stockApres = {
+        quantite_actuelle: quantite - delta,
+        mouvements,
+      };
+    }
+  }
+
+  if (suppression) suivis.splice(index, 1);
+  else suivis[index] = apres;
+  const saved = await api.rpc('corriger_suivi_bande_atomique', {
+    p_company_id: companyId,
+    p_bande_id: bande._id,
+    p_suivi_avant: bandeRow.suivi_journalier,
+    p_initial_avant: bandeRow.nombre_initial,
+    p_nombre_avant: bandeRow.nombre_actuel,
+    p_mortalite_avant: bandeRow.mortalite_totale,
+    p_suivi_apres: suivis,
+    p_nombre_apres: effectifs.nombreActuel,
+    p_mortalite_apres: effectifs.mortaliteTotale,
+    p_stock_id: stockAvant?.id ?? null,
+    p_stock_quantite_avant: stockAvant?.quantite_actuelle ?? null,
+    p_stock_mouvements_avant: stockAvant?.mouvements ?? null,
+    p_stock_quantite_apres: stockApres?.quantite_actuelle ?? null,
+    p_stock_mouvements_apres: stockApres?.mouvements ?? null,
+  });
+  if (saved.error) {
+    const missing = saved.error.code === 'PGRST202';
+    const conflict = saved.error.code === '40001';
+    return res.status(missing ? 503 : conflict ? 409 : 500).json({
+      message: missing
+        ? 'Mise à jour sécurisée indisponible : exécutez le script SQL de correction du suivi dans Supabase.'
+        : saved.error.message,
+    });
+  }
+  return res.json({ ...mapBandeRow(saved.data), stockInchange: false });
+}
+
+router.put('/:id/suivi/:suiviId', async (req, res) => {
+  try {
+    return await majSaisieSuivi(req, res, false);
+  } catch (err) {
+    return res.status(400).json({ message: err.message });
+  }
+});
+
+router.delete('/:id/suivi/:suiviId', async (req, res) => {
+  try {
+    return await majSaisieSuivi(req, res, true);
   } catch (err) {
     return res.status(400).json({ message: err.message });
   }
@@ -1070,7 +1183,8 @@ router.get('/:id/suivis', requirePermission('bandes.read'), async (req, res) => 
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
-    return res.json(mapBandeRow(bandeRow).suiviJournalier);
+    const raw = toArray(bandeRow.suivi_journalier);
+    return res.json(mapBandeRow(bandeRow).suiviJournalier.map((s, i) => ({ ...s, _revision: revisionSuivi(raw[i]) })));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }

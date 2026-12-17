@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/bande.dart';
+import 'bandes/saisie_suivi_dialog.dart';
 import '../providers/bandes_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/iso_calendar_picker.dart';
@@ -182,6 +183,14 @@ class _AlimentationScreenState extends State<AlimentationScreen> {
     }
   }
 
+  Future<void> _modifierSaisie(Map<String, dynamic> row) async {
+    final changed = await showModifierSaisieDepuisLigne(context, widget.bande.id!, row);
+    if (changed && mounted) {
+      await _loadStocks();
+      await _chargerHistorique();
+    }
+  }
+
   Future<void> _modifierAliment(Map<String, dynamic> row) async {
     final suiviId = (row['_id'] ?? row['id'] ?? '').toString();
     final currentStockId = (row['alimentationStockId'] ?? '').toString();
@@ -328,10 +337,20 @@ class _AlimentationScreenState extends State<AlimentationScreen> {
                     subtitle: Text(
                       '${date != null ? df.format(date) : '-'} • Eau: ${(row['eauLitres'] ?? 0).toString()} L${(row['observations'] ?? '').toString().isNotEmpty ? ' • ${row['observations']}' : ''}',
                     ),
-                    trailing: IconButton(
-                      tooltip: 'Corriger le type d’aliment',
-                      icon: const Icon(Icons.edit_outlined),
-                      onPressed: () => _modifierAliment(row),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Modifier (quantité, eau, date, observations)',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _modifierSaisie(row),
+                        ),
+                        IconButton(
+                          tooltip: 'Changer le type d’aliment',
+                          icon: const Icon(Icons.swap_horiz),
+                          onPressed: () => _modifierAliment(row),
+                        ),
+                      ],
                     ),
                   );
                 }).toList(),
