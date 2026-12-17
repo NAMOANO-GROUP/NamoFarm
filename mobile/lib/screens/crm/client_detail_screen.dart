@@ -93,10 +93,9 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
   Future<void> _supprimer(Client client) async {
     final ok = await confirmAction(
       context,
-      title: 'Supprimer le client',
-      message: 'Supprimer « ${client.nomComplet} » ? Son historique ne sera plus accessible.',
-      confirmLabel: 'Supprimer',
-      destructive: true,
+      title: 'Archiver le client',
+      message: 'Archiver « ${client.nomComplet} » ? Son historique sera conservé.',
+      confirmLabel: 'Archiver',
     );
     if (!ok || !mounted) return;
     final deleted = await context.read<ClientsProvider>().supprimerClient(_clientId);
@@ -104,7 +103,7 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
     if (deleted) {
       Navigator.pop(context);
     } else {
-      showCrmSnack(context, 'Suppression impossible');
+      showCrmSnack(context, context.read<ClientsProvider>().lastError ?? 'Archivage impossible');
     }
   }
 
@@ -187,7 +186,7 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
             onSelected: (v) {
               if (v == 'delete') _supprimer(client);
             },
-            itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Supprimer le client'))],
+            itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Archiver le client'))],
           ),
         ],
       ),

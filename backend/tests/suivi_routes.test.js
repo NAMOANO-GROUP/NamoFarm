@@ -112,6 +112,33 @@ test('absence de migration SQL signalée explicitement', async () => {
   assert.match((await res.json()).message, /script SQL/);
 });
 
+test('les pesées et le climat protègent le suivi existant contre les modifications concurrentes', async () => {
+  for (const [path, body] of [['poids', { poidsValeurs: [125] }], ['climat', { temperature: 25 }]]) {
+    const res = await fetch(`${url}/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 201);
+    const args = rpcCalls.at(-1).args;
+    assert.deepEqual(args.p_suivi_avant, bande.suivi_journalier);
+    assert.equal(args.p_suivi_apres[0].champHistorique, 'conservé');
+    assert.equal(args.p_suivi_apres.length, 2);
+  }
+  rpcError = { code: '40001', message: 'Bande modifiée' };
+  const conflict = await fetch(`${url}/poids`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ poidsValeurs: [125] }),
+  });
+  assert.equal(conflict.status, 409);
+});
+
+test('la suppression du poids conserve les autres données de la saisie', async () => {
+  bande.suivi_journalier[0].poidsMotenG = 500;
+  const res = await fetch(`${url}/poids/s1`, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  assert.equal(rpcCalls[0].args.p_suivi_apres[0].champHistorique, 'conservé');
+  assert.equal(rpcCalls[0].args.p_suivi_apres[0].poidsMotenG, 0);
+});
+
 test('refuse une mortalité supérieure aux sujets présents', async () => {
   const res = await fetch(`${url}/mortalite`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

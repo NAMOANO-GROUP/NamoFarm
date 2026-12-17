@@ -64,6 +64,20 @@ Routes sous `/api/finance` (`routes/finance.js`).
   les rapports les indiquent comme non vérifiées.
 - Une tâche récurrente et sa prochaine occurrence sont enregistrées ensemble. L'annulation refuse de supprimer une
   occurrence déjà modifiée ; les anciennes séries sans lien fiable nécessitent une vérification manuelle.
+- Les pesées et relevés climatiques vérifient l'instantané du suivi avant écriture. Les modifications et suppressions
+  de commandes non payées vérifient aussi leur instantané, y compris face à un paiement concurrent.
+- Les clients sont archivés et peuvent être rétablis sans supprimer leurs commandes ni leurs interactions. Le CA
+  cumulé affiché est calculé à partir des commandes payées associées, y compris celles conservant seulement un
+  instantané client. Les anciennes commandes sans identifiant client exploitable ne peuvent pas être attribuées.
+- Une entrée ou sortie de stock future est planifiée sans modifier le stock ni la trésorerie immédiatement.
+  Le serveur traite les échéances au démarrage, chaque minute et avant les lectures ou opérations concernées ;
+  s'il était arrêté, il les traite à sa reprise. Une erreur est visible dans les alertes et les mouvements
+  planifiés : il faut la résoudre puis réessayer ou annuler avant de traiter les mouvements suivants du même stock.
+  L'application mobile planifie au début du jour choisi, dans le fuseau de l'appareil.
+  Les mouvements futurs enregistrés par d'anciennes versions ne sont pas déplacés automatiquement :
+  vérifiez-les manuellement avant de déployer.
+- Les clôtures de tâches CRM depuis les alertes et leur réouverture sont transactionnelles et liées à l'identifiant
+  de la tâche. Les anciennes archives sans lien fiable ne peuvent pas être rouvertes automatiquement.
 - Le masquage des historiques de commandes et de stock conserve les données nécessaires aux calculs. Les mouvements
   financiers liés à une opération ne peuvent pas être modifiés ou supprimés directement dans Finance.
 - Le masquage de l'historique Finance concerne le journal et son export CSV, pas les calculs. Les administrateurs
@@ -81,6 +95,10 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
 6. `scripts/sql/add_archives_elevage_et_prophylaxie_atomique.sql` pour l'archivage des bandes et troupeaux et la
    prophylaxie transactionnelle. Le réexécuter en dernier si `add_mouvements_atomiques.sql` est réexécuté.
 7. `scripts/sql/add_taches_recurrentes_atomiques.sql` pour la fin et la réouverture sécurisées des tâches.
+8. `scripts/sql/add_archivage_clients.sql` pour l'archivage des clients.
+9. `scripts/sql/add_commandes_concurrentes.sql` pour les modifications concurrentes des commandes.
+10. `scripts/sql/add_taches_crm_atomiques.sql` pour les tâches CRM dans les alertes.
+11. `scripts/sql/add_mouvements_stock_planifies.sql` pour les mouvements de stock futurs.
 
 Ces scripts supposent le schéma standard en `snake_case`. Sans eux, les opérations sécurisées concernées échouent
 explicitement. Les anciennes écritures concurrentes ne sont pas toutes protégées par ces transactions. Déployer le
@@ -88,5 +106,7 @@ backend corrigé avant l'application : les anciennes versions du backend supprim
 En particulier, les anciennes routes de suppression d'un stock, d'une bande ou d'un troupeau restent destructrices tant que l'ancien backend fonctionne,
 même après la migration. Les nouvelles applications utilisent une route d'archivage dédiée ; mettre aussi à jour les
 anciens clients. L'archivage ne protège pas contre toutes les écritures concurrentes des anciens parcours de saisie.
+L'ancien backend supprime aussi les clients : ne pas l'utiliser après l'activation de l'archivage. Mettre à jour
+l'application mobile pour afficher les mouvements planifiés, leurs erreurs et les clients archivés.
 
 Tests : `npm test`.

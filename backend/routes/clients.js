@@ -2,6 +2,8 @@ const express = require('express');
 const { getAdminClient, logAudit } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission } = require('../middleware/auth');
+const { lireToutesPages } = require('../services/pagination');
+const { chargerChiffresAffaires, avecChiffresAffaires } = require('../services/client_chiffre_affaires');
 
 const router = express.Router();
 
@@ -223,17 +225,23 @@ async function safeAudit(client, payload) {
   }
 }
 
+function erreurClients(res, error) {
+  if ((error.message || '').includes('est_archive')) {
+    return res.status(503).json({ message: 'Exécutez add_archivage_clients.sql dans Supabase.' });
+  }
+  return res.status(500).json({ message: error.message });
+}
+
 router.get('/', requirePermission('clients.read'), async (req, res) => {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const query = client.from('clients').select('*').eq('company_id', companyId).order('nom', { ascending: true });
-
     const statut = (req.query.statut || '').toString().trim().toLowerCase();
 
-    const { data, error } = await query;
-    if (error) return res.status(500).json({ message: error.message });
+    const { data, error } = await lireToutesPages(() => client.from('clients').select('*')
+      .eq('company_id', companyId).eq('est_archive', false));
+    if (error) return erreurClients(res, error);
 
     const q = (req.query.q || '').toString().trim().toLowerCase();
     let rows = (data || []).filter((row) => !isFournisseurRow(row));
@@ -262,7 +270,9 @@ router.get('/', requirePermission('clients.read'), async (req, res) => {
       });
     }
 
-    return res.json(rows.map(mapClientRow));
+    rows.sort((a, b) => str(a.nom).localeCompare(str(b.nom)));
+    const ca = await chargerChiffresAffaires(client, companyId);
+    return res.json(avecChiffresAffaires(rows, ca).map(mapClientRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -273,13 +283,10 @@ router.get('/recherche', requirePermission('clients.read'), async (req, res) => 
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const { data, error } = await client
-      .from('clients')
-      .select('*')
-      .eq('company_id', companyId)
-      .order('nom', { ascending: true });
+    const { data, error } = await lireToutesPages(() => client.from('clients').select('*')
+      .eq('company_id', companyId).eq('est_archive', false));
 
-    if (error) return res.status(500).json({ message: error.message });
+    if (error) return erreurClients(res, error);
 
     const q = (req.query.q || '').toString().trim().toLowerCase();
     const rows = (data || [])
@@ -304,7 +311,25 @@ router.get('/recherche', requirePermission('clients.read'), async (req, res) => 
         return fields.some((v) => (v || '').toString().toLowerCase().includes(q));
       });
 
-    return res.json(rows.map(mapClientRow));
+    rows.sort((a, b) => str(a.nom).localeCompare(str(b.nom)));
+    const ca = await chargerChiffresAffaires(client, companyId);
+    return res.json(avecChiffresAffaires(rows, ca).map(mapClientRow));
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/archives', requirePermission('clients.read'), async (req, res) => {
+  try {
+    const client = getAdminClient();
+    const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
+    const result = await lireToutesPages(() => client.from('clients').select('*')
+      .eq('company_id', companyId).eq('est_archive', true));
+    if (result.error) return erreurClients(res, result.error);
+    const ca = await chargerChiffresAffaires(client, companyId);
+    const rows = result.data.filter((row) => !isFournisseurRow(row));
+    rows.sort((a, b) => str(a.nom).localeCompare(str(b.nom)));
+    return res.json(avecChiffresAffaires(rows, ca).map(mapClientRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -326,7 +351,8 @@ router.get('/:id', requirePermission('clients.read'), async (req, res) => {
     if (!data) return res.status(404).json({ message: 'Client non trouvé' });
     if (isFournisseurRow(data)) return res.status(404).json({ message: 'Client non trouvé' });
 
-    return res.json(mapClientRow(data));
+    const ca = await chargerChiffresAffaires(client, companyId);
+    return res.json(mapClientRow(avecChiffresAffaires([data], ca)[0]));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -516,7 +542,7 @@ router.put('/:id', requirePermission('clients.update'), async (req, res) => {
   }
 });
 
-router.delete('/:id', requirePermission('clients.delete'), async (req, res) => {
+async function changerArchivage(req, res, archive) {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
@@ -534,35 +560,38 @@ router.delete('/:id', requirePermission('clients.delete'), async (req, res) => {
 
     const before = mapClientRow(existing.data);
 
-    const removed = await client
+    const saved = await client
       .from('clients')
-      .delete()
+      .update({ est_archive: archive, updated_at: new Date().toISOString() })
       .eq('company_id', companyId)
       .eq('id', req.params.id)
-      .select('id')
+      .select('*')
       .maybeSingle();
 
-    if (removed.error) return res.status(500).json({ message: removed.error.message });
-    if (!removed.data) return res.status(404).json({ message: 'Client non trouvé' });
+    if (saved.error) return erreurClients(res, saved.error);
+    if (!saved.data) return res.status(404).json({ message: 'Client non trouvé' });
 
     await safeAudit(client, {
       userId: req.user.id || req.user._id,
       userEmail: req.user.email,
-      action: 'client.delete',
+      action: archive ? 'client.archive' : 'client.restore',
       targetType: 'Client',
       targetId: req.params.id,
       metadata: {
         before,
-        after: null,
+        after: mapClientRow(saved.data),
       },
       ip: '',
     });
 
-    return res.json({ message: 'Client supprimé' });
+    return res.json({ message: archive ? 'Client archivé' : 'Client rétabli' });
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
-});
+}
+
+router.delete('/:id', requirePermission('clients.delete'), (req, res) => changerArchivage(req, res, true));
+router.put('/:id/retablir', requirePermission('clients.delete'), (req, res) => changerArchivage(req, res, false));
 
 module.exports = router;
 module.exports.mapClientRow = mapClientRow;

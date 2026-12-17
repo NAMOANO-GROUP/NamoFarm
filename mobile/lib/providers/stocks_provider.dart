@@ -6,10 +6,12 @@ class StocksProvider with ChangeNotifier {
   List<Stock> _stocks = [];
   bool _isLoading = false;
   String? _lastError;
+  bool _dernierMouvementPlanifie = false;
 
   List<Stock> get stocks => _stocks;
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
+  bool get dernierMouvementPlanifie => _dernierMouvementPlanifie;
 
   Future<void> chargerStocks() async {
     _isLoading = true;
@@ -57,7 +59,9 @@ class StocksProvider with ChangeNotifier {
   Future<bool> ajouterMouvement(String stockId, Map<String, dynamic> data) async {
     try {
       _lastError = null;
-      await ApiService.ajouterMouvement(stockId, data);
+      _dernierMouvementPlanifie = false;
+      final result = await ApiService.ajouterMouvement(stockId, data);
+      _dernierMouvementPlanifie = result['mouvementPlanifie'] == true;
       await chargerStocks();
       return true;
     } catch (e) {
@@ -66,6 +70,15 @@ class StocksProvider with ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  Future<List<Map<String, dynamic>>> chargerMouvementsPlanifies() async {
+    final data = await ApiService.getMouvementsStockPlanifies();
+    return data.map((item) => Map<String, dynamic>.from(item)).toList();
+  }
+
+  Future<void> agirSurMouvementPlanifie(String id, String action) async {
+    await ApiService.agirSurMouvementStockPlanifie(id, action);
   }
 
   Future<bool> supprimerMouvement(String stockId, String mouvementId) async {

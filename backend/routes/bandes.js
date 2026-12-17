@@ -247,6 +247,22 @@ async function getBandeOr404(api, companyId, id, res) {
   return result.data;
 }
 
+async function enregistrerSuiviSansEffet(api, companyId, bande, suivis) {
+  return api.rpc('corriger_suivi_bande_atomique', {
+    p_company_id: companyId, p_bande_id: bande.id,
+    p_suivi_avant: bande.suivi_journalier, p_initial_avant: bande.nombre_initial,
+    p_nombre_avant: bande.nombre_actuel, p_mortalite_avant: bande.mortalite_totale,
+    p_suivi_apres: suivis, p_nombre_apres: bande.nombre_actuel, p_mortalite_apres: bande.mortalite_totale,
+    p_stock_id: null, p_stock_quantite_avant: null, p_stock_mouvements_avant: null,
+    p_stock_quantite_apres: null, p_stock_mouvements_apres: null,
+  });
+}
+
+function erreurSuiviSansEffet(res, error) {
+  if (error.code === 'PGRST202') return res.status(503).json({ message: 'Exécutez add_correction_suivi_atomique.sql dans Supabase.' });
+  return res.status(error.code === '40001' ? 409 : 500).json({ message: error.message });
+}
+
 function erreurLectureBandes(res, error) {
   if (['42703', 'PGRST204'].includes(error.code) && error.message?.includes('est_archive')) {
     return res.status(503).json({ message: 'Exécutez add_archives_elevage_et_prophylaxie_atomique.sql dans Supabase.' });
@@ -983,9 +999,7 @@ router.post('/:id/poids', requirePermission('bandes.poids.create'), async (req, 
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
-    const bande = mapBandeRow(bandeRow);
-
-    const suivis = [...bande.suiviJournalier, {
+    const suivis = [...toArray(bandeRow.suivi_journalier), {
       _id: crypto.randomUUID(),
       date: isoOrNow(req.body.date),
       poidsMotenG: Number(moyenne.toFixed(2)),
@@ -998,8 +1012,8 @@ router.post('/:id/poids', requirePermission('bandes.poids.create'), async (req, 
       observations: req.body.observations || 'Relevé de poids',
     }];
 
-    const saved = await api.from('bandes').update({ suivi_journalier: suivis, updated_at: new Date().toISOString() }).eq('company_id', companyId).eq('id', bande._id).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await enregistrerSuiviSansEffet(api, companyId, bandeRow, suivis);
+    if (saved.error) return erreurSuiviSansEffet(res, saved.error);
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -1041,7 +1055,8 @@ router.delete('/:id/poids/:suiviId', requirePermission('bandes.poids.create'), a
     if (!bandeRow) return undefined;
     const bande = mapBandeRow(bandeRow);
 
-    const index = bande.suiviJournalier.findIndex((s) => String(s._id) === req.params.suiviId);
+    const suivisOriginaux = toArray(bandeRow.suivi_journalier);
+    const index = suivisOriginaux.findIndex((s, i) => String(identifiantSuivi(s, i)) === req.params.suiviId);
     if (index < 0) return res.status(404).json({ message: 'Relevé de poids introuvable' });
     const entry = bande.suiviJournalier[index];
     if (!(Number(entry.poidsMotenG || 0) > 0)) {
@@ -1057,23 +1072,17 @@ router.delete('/:id/poids/:suiviId', requirePermission('bandes.poids.create'), a
 
     let suivis;
     if (purePoids) {
-      suivis = bande.suiviJournalier.filter((_, i) => i !== index);
+      suivis = suivisOriginaux.filter((_, i) => i !== index);
     } else {
-      suivis = bande.suiviJournalier.map((s, i) => {
+      suivis = suivisOriginaux.map((s, i) => {
         if (i !== index) return s;
         const { poidsMinG, poidsMaxG, poidsValeurs, ...rest } = s;
         return { ...rest, poidsMotenG: 0 };
       });
     }
 
-    const saved = await api
-      .from('bandes')
-      .update({ suivi_journalier: suivis, updated_at: new Date().toISOString() })
-      .eq('company_id', companyId)
-      .eq('id', bande._id)
-      .select('*')
-      .single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await enregistrerSuiviSansEffet(api, companyId, bandeRow, suivis);
+    if (saved.error) return erreurSuiviSansEffet(res, saved.error);
     return res.json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -1086,9 +1095,7 @@ router.post('/:id/climat', requirePermission('bandes.climat.create'), async (req
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const bandeRow = await getBandeOr404(api, companyId, req.params.id, res);
     if (!bandeRow) return undefined;
-    const bande = mapBandeRow(bandeRow);
-
-    const suivis = [...bande.suiviJournalier, {
+    const suivis = [...toArray(bandeRow.suivi_journalier), {
       _id: crypto.randomUUID(),
       date: isoOrNow(req.body.date),
       poidsMotenG: 0,
@@ -1100,8 +1107,8 @@ router.post('/:id/climat', requirePermission('bandes.climat.create'), async (req
       observations: req.body.observations || '',
     }];
 
-    const saved = await api.from('bandes').update({ suivi_journalier: suivis, updated_at: new Date().toISOString() }).eq('company_id', companyId).eq('id', bande._id).select('*').single();
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    const saved = await enregistrerSuiviSansEffet(api, companyId, bandeRow, suivis);
+    if (saved.error) return erreurSuiviSansEffet(res, saved.error);
     return res.status(201).json(mapBandeRow(saved.data));
   } catch (err) {
     return res.status(400).json({ message: err.message });

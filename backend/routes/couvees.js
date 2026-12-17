@@ -3,6 +3,7 @@ const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission } = require('../middleware/auth');
 const { statistiquesCouvees } = require('../services/statistiques_couvees');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -59,21 +60,17 @@ router.get('/', requirePermission('reproduction.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    let query = client
-      .from('couvees')
-      .select('*')
-      .eq('company_id', companyId)
-      .order('date_mise_incubation', { ascending: false });
-
     const statut = (req.query.statut || '').toString().trim();
-    if (statut && ALLOWED_STATUTS.has(statut)) query = query.eq('statut', statut);
-
-    const result = await query;
+    const result = await lireToutesPages(() => {
+      let query = client.from('couvees').select('*').eq('company_id', companyId);
+      if (statut && ALLOWED_STATUTS.has(statut)) query = query.eq('statut', statut);
+      return query;
+    });
     if (result.error) {
       if (isMissingTableError(result.error)) return res.json([]);
       return res.status(500).json({ message: result.error.message });
     }
-    return res.json((result.data || []).map(mapCouveeRow));
+    return res.json(result.data.sort((a, b) => new Date(b.date_mise_incubation) - new Date(a.date_mise_incubation)).map(mapCouveeRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -84,7 +81,7 @@ router.get('/stats', requirePermission('reproduction.read'), async (req, res) =>
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const result = await client.from('couvees').select('*').eq('company_id', companyId);
+    const result = await lireToutesPages(() => client.from('couvees').select('*').eq('company_id', companyId));
     if (result.error) {
       if (isMissingTableError(result.error)) {
         return res.json({ totalCouvees: 0, totalIncubes: 0, totalFertiles: null, totalEclos: 0, tauxFertiliteMoyen: null, tauxEclosionMoyen: null });

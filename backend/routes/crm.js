@@ -14,9 +14,18 @@ const {
   buildSuggestions,
 } = require('../services/crm_insights');
 const { normalizeChecklist, writeWithOptionalColumns } = require('../services/task_utils');
+const { lireToutesPages } = require('../services/pagination');
+const { chiffresAffairesClients, avecChiffresAffaires } = require('../services/client_chiffre_affaires');
 
 const router = express.Router();
 const COMMANDES_COMPANY_COLUMNS = ['company_id', 'companyId'];
+
+function erreurLectureCrm(res, error) {
+  if ((error.message || '').includes('est_archive')) {
+    return res.status(503).json({ message: 'Exécutez add_archivage_clients.sql dans Supabase.' });
+  }
+  return res.status(500).json({ message: error.message });
+}
 
 function csvEscape(value) {
   const raw = value == null ? '' : String(value);
@@ -101,13 +110,13 @@ function safeJsonParse(value) {
 }
 
 // La table commandes n'a pas de colonne « status » : la demander faisait échouer tout le pipeline.
-async function getCommandesCompat(api, companyId, columns = 'id,client_id,statut,montant_total,created_at') {
+async function getCommandesCompat(api, companyId, columns = '*') {
   let lastError = null;
   for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-    const result = await api
+    const result = await lireToutesPages(() => api
       .from('commandes')
       .select(columns)
-      .eq(companyColumn, companyId);
+      .eq(companyColumn, companyId));
     if (!result.error) return { data: result.data || [], error: null };
 
     const message = (result.error.message || '').toString();
@@ -127,19 +136,18 @@ router.get('/dashboard', requirePermission('crm.read'), async (req, res) => {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const clientsRes = await api.from('clients').select('*').eq('company_id', companyId);
-    if (clientsRes.error) return res.status(500).json({ message: clientsRes.error.message });
-    const clients = clientsRes.data || [];
-
-    const commandesRes = await api.from('commandes').select('*').eq('company_id', companyId);
+    const clientsRes = await lireToutesPages(() => api.from('clients').select('*').eq('company_id', companyId).eq('est_archive', false));
+    if (clientsRes.error) return erreurLectureCrm(res, clientsRes.error);
+    const commandesRes = await getCommandesCompat(api, companyId, '*');
     if (commandesRes.error) return res.status(500).json({ message: commandesRes.error.message });
     const commandes = commandesRes.data || [];
+    const clients = avecChiffresAffaires(clientsRes.data || [], chiffresAffairesClients(commandes));
 
-    const tachesRes = await api.from('crm_taches').select('*').eq('company_id', companyId);
+    const tachesRes = await lireToutesPages(() => api.from('crm_taches').select('*').eq('company_id', companyId));
     if (tachesRes.error) return res.status(500).json({ message: tachesRes.error.message });
     const taches = tachesRes.data || [];
 
-    const interactionsRes = await api.from('crm_interactions').select('type').eq('company_id', companyId);
+    const interactionsRes = await lireToutesPages(() => api.from('crm_interactions').select('id,type').eq('company_id', companyId));
     if (interactionsRes.error) return res.status(500).json({ message: interactionsRes.error.message });
     const interactions = interactionsRes.data || [];
 
@@ -227,21 +235,19 @@ router.get('/pipeline', requirePermission('crm.read'), async (req, res) => {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const clientsRes = await api.from('clients').select('*').eq('company_id', companyId);
-    if (clientsRes.error) return res.status(500).json({ message: clientsRes.error.message });
-    const clients = clientsRes.data || [];
-
+    const clientsRes = await lireToutesPages(() => api.from('clients').select('*').eq('company_id', companyId).eq('est_archive', false));
+    if (clientsRes.error) return erreurLectureCrm(res, clientsRes.error);
     const commandesRes = await getCommandesCompat(api, companyId);
     if (commandesRes.error) return res.status(500).json({ message: commandesRes.error.message });
     const commandes = commandesRes.data || [];
+    const clients = avecChiffresAffaires(clientsRes.data || [], chiffresAffairesClients(commandes));
 
-    const interactionsRes = await api
+    const interactionsRes = await lireToutesPages(() => api
       .from('crm_interactions')
       .select('id,client_id,type,date_interaction,contenu,updated_at')
-      .eq('company_id', companyId)
-      .order('date_interaction', { ascending: false });
+      .eq('company_id', companyId));
     if (interactionsRes.error) return res.status(500).json({ message: interactionsRes.error.message });
-    const interactions = interactionsRes.data || [];
+    const interactions = (interactionsRes.data || []).sort((a, b) => new Date(b.date_interaction) - new Date(a.date_interaction));
 
     const commandesByClient = new Map();
     for (const c of commandes) {
@@ -616,20 +622,19 @@ router.get('/suggestions', requirePermission('crm.tache.read'), async (req, res)
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
     const [clientsRes, commandesRes, bandesRes, tachesRes, interactionsRes, references] = await Promise.all([
-      api.from('clients').select('*').eq('company_id', companyId),
+      lireToutesPages(() => api.from('clients').select('*').eq('company_id', companyId).eq('est_archive', false)),
       getCommandesCompat(api, companyId, '*'),
-      api.from('bandes').select('id,nom,statut,type_volaille,date_ouverture,duree_elevage_jours').eq('company_id', companyId),
-      api.from('crm_taches').select('client_id,statut').eq('company_id', companyId),
-      api.from('crm_interactions').select('client_id,type,date_interaction').eq('company_id', companyId)
-        .order('date_interaction', { ascending: false }),
+      lireToutesPages(() => api.from('bandes').select('id,nom,statut,type_volaille,date_ouverture,duree_elevage_jours').eq('company_id', companyId)),
+      lireToutesPages(() => api.from('crm_taches').select('id,client_id,statut').eq('company_id', companyId)),
+      lireToutesPages(() => api.from('crm_interactions').select('id,client_id,type,date_interaction').eq('company_id', companyId)),
       chargerReferences(api),
     ]);
     for (const r of [clientsRes, commandesRes, tachesRes, interactionsRes]) {
-      if (r.error) return res.status(500).json({ message: r.error.message });
+      if (r.error) return erreurLectureCrm(res, r.error);
     }
 
     const lastInteractionByClient = new Map();
-    for (const i of interactionsRes.data || []) {
+    for (const i of (interactionsRes.data || []).sort((a, b) => new Date(b.date_interaction) - new Date(a.date_interaction))) {
       const id = i.client_id ? String(i.client_id) : null;
       if (id && i.type !== 'pipeline_update' && !lastInteractionByClient.has(id)) {
         lastInteractionByClient.set(id, i.date_interaction);
@@ -637,7 +642,8 @@ router.get('/suggestions', requirePermission('crm.tache.read'), async (req, res)
     }
 
     const suggestions = buildSuggestions({
-      clients: (clientsRes.data || []).filter((c) => readStatus(c) !== 'fournisseur'),
+      clients: avecChiffresAffaires((clientsRes.data || []).filter((c) => readStatus(c) !== 'fournisseur'),
+        chiffresAffairesClients(commandesRes.data || [])),
       commandes: commandesRes.data || [],
       // Les bandes sont facultatives : une erreur ne doit pas bloquer les autres suggestions.
       bandes: bandesRes.error ? [] : (bandesRes.data || []),

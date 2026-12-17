@@ -4,6 +4,7 @@ const { recalculerQuantite, historiqueStockCoherent, messageInventaire } = requi
 const { getAdminClient } = require('../services/supabase');
 const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAdmin } = require('../middleware/auth');
+const { lireToutesPages } = require('../services/pagination');
 
 const router = express.Router();
 
@@ -142,16 +143,16 @@ router.get('/', requirePermission('stocks.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const result = await client
+    const result = await lireToutesPages(() => client
       .from('stocks')
       .select('*')
       .eq('company_id', companyId)
-      .eq('est_archive', false)
-      .order('categorie', { ascending: true })
-      .order('nom', { ascending: true });
+      .eq('est_archive', false));
 
     if (result.error) return erreurLectureStocks(res, result.error);
-    return res.json((result.data || []).map(mapStockRow));
+    const rows = result.data.sort((a, b) => String(a.categorie || '').localeCompare(String(b.categorie || ''))
+      || String(a.nom || '').localeCompare(String(b.nom || '')));
+    return res.json(rows.map(mapStockRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -162,16 +163,15 @@ router.get('/categorie/:categorie', requirePermission('stocks.read'), async (req
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const result = await client
+    const result = await lireToutesPages(() => client
       .from('stocks')
       .select('*')
       .eq('company_id', companyId)
       .eq('est_archive', false)
-      .eq('categorie', req.params.categorie)
-      .order('nom', { ascending: true });
+      .eq('categorie', req.params.categorie));
 
     if (result.error) return erreurLectureStocks(res, result.error);
-    return res.json((result.data || []).map(mapStockRow));
+    return res.json(result.data.sort((a, b) => String(a.nom || '').localeCompare(String(b.nom || ''))).map(mapStockRow));
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -182,7 +182,7 @@ router.get('/alertes', requirePermission('stocks.read'), async (req, res) => {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
 
-    const result = await client.from('stocks').select('*').eq('company_id', companyId).eq('est_archive', false);
+    const result = await lireToutesPages(() => client.from('stocks').select('*').eq('company_id', companyId).eq('est_archive', false));
     if (result.error) return erreurLectureStocks(res, result.error);
 
     const rows = (result.data || []).filter((s) => Number(s.quantite_actuelle || 0) <= Number(s.seuil_alerte || 0));
@@ -196,10 +196,47 @@ router.get('/archives', requirePermission('stocks.read'), async (req, res) => {
   try {
     const client = getAdminClient();
     const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
-    const result = await client.from('stocks').select('*').eq('company_id', companyId)
-      .eq('est_archive', true).order('nom', { ascending: true });
+    const result = await lireToutesPages(() => client.from('stocks').select('*').eq('company_id', companyId)
+      .eq('est_archive', true));
     if (result.error) return erreurLectureStocks(res, result.error);
-    return res.json((result.data || []).map(mapStockRow));
+    return res.json(result.data.sort((a, b) => String(a.nom || '').localeCompare(String(b.nom || ''))).map(mapStockRow));
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/planifies', requirePermission('stocks.read'), async (req, res) => {
+  try {
+    const client = getAdminClient();
+    const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
+    const result = await lireToutesPages(() => client.from('mouvements_stock_planifies').select('*')
+      .eq('company_id', companyId).in('statut', ['planifie', 'erreur']));
+    if (result.error) {
+      if ((result.error.message || '').includes('mouvements_stock_planifies')) {
+        return res.status(503).json({ message: 'Exécutez add_mouvements_stock_planifies.sql dans Supabase.' });
+      }
+      return res.status(500).json({ message: result.error.message });
+    }
+    return res.json(result.data.sort((a, b) => new Date(a.date_prevue) - new Date(b.date_prevue)));
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+router.put('/planifies/:planifieId/:action', requirePermission('stocks.mouvement.create'), async (req, res) => {
+  try {
+    const action = req.params.action;
+    if (!['annuler', 'reessayer'].includes(action)) return res.status(400).json({ message: 'Action invalide' });
+    const client = getAdminClient();
+    const companyId = await getCompanyIdForUser(client, req.user.id || req.user._id);
+    const result = await client.from('mouvements_stock_planifies')
+      .update({ statut: action === 'annuler' ? 'annule' : 'planifie', erreur: null, updated_at: new Date().toISOString() })
+      .eq('company_id', companyId).eq('id', req.params.planifieId)
+      .in('statut', action === 'annuler' ? ['planifie', 'erreur'] : ['erreur'])
+      .select('*').maybeSingle();
+    if (result.error) return res.status(500).json({ message: result.error.message });
+    if (!result.data) return res.status(409).json({ message: 'Ce mouvement a changé. Actualisez puis réessayez.' });
+    return res.json(result.data);
   } catch (err) {
     return res.status(500).json({ message: err.message });
   }
@@ -235,6 +272,9 @@ router.post('/', requirePermission('stocks.create'), async (req, res) => {
     const dateCreation = new Date(req.body.date);
     if (Number.isNaN(dateCreation.getTime())) {
       return res.status(400).json({ message: 'Date invalide' });
+    }
+    if (dateCreation.getTime() > Date.now()) {
+      return res.status(400).json({ message: 'La date de création du stock ne peut pas être future. Planifiez plutôt une entrée.' });
     }
 
     const quantiteInitiale = parseNumberInput(req.body.quantiteActuelle || 0);
@@ -334,24 +374,7 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
       coutUnitaire: Number.isNaN(coutUnitaire) ? Number(stockRes.data.prix_unitaire || 0) : coutUnitaire,
     };
 
-    mouvements.push(mouvement);
-    let quantiteActuelle;
-    
-    if (type === 'ajustement') {
-      quantiteActuelle = Number(quantite || 0);
-    } else {
-      quantiteActuelle = recalculerQuantite(mouvements);
-    }
-    
-    if (quantiteActuelle < 0) {
-      return res.status(400).json({ message: 'Mouvement invalide: le stock deviendrait négatif' });
-    }
-
-    const updates = {
-      mouvements,
-      quantite_actuelle: quantiteActuelle,
-      updated_at: new Date().toISOString(),
-    };
+    const updates = {};
     if ((type === 'entree' || type === 'ajustement') && !Number.isNaN(coutUnitaire) && coutUnitaire > 0) {
       updates.prix_unitaire = coutUnitaire;
     }
@@ -376,6 +399,25 @@ router.post('/:id/mouvement', requirePermission('stocks.mouvement.create'), asyn
         reference_id: req.params.id,
         externe_cle: `stock:${req.params.id}:mouvement:${mouvement._id}`,
       };
+    }
+
+    if (type !== 'ajustement' && dateMouvement.getTime() > Date.now()) {
+      const planned = await client.rpc('planifier_mouvement_stock', {
+        p_company_id: companyId, p_stock_id: req.params.id, p_date_prevue: dateMouvement.toISOString(),
+        p_mouvement: mouvement, p_prix_unitaire: updates.prix_unitaire ?? null, p_finance: finance,
+      });
+      if (planned.error?.code === 'PGRST202') {
+        return res.status(503).json({ message: 'Exécutez add_mouvements_stock_planifies.sql dans Supabase.' });
+      }
+      if (planned.error?.code === '40001') return res.status(409).json({ message: planned.error.message });
+      if (planned.error) return res.status(500).json({ message: planned.error.message });
+      return res.json({ ...mapStockRow(stockRes.data), mouvementPlanifie: true });
+    }
+
+    mouvements.push(mouvement);
+    const quantiteActuelle = type === 'ajustement' ? quantite : recalculerQuantite(mouvements);
+    if (!Number.isFinite(quantiteActuelle) || quantiteActuelle < 0) {
+      return res.status(400).json({ message: 'Mouvement invalide: le stock deviendrait négatif' });
     }
 
     const saved = await client.rpc('enregistrer_mouvement_stock_atomique', {
@@ -505,7 +547,9 @@ router.put('/:id', requirePermission('stocks.update'), async (req, res) => {
     if (req.body.nom !== undefined) updates.nom = req.body.nom;
     if (req.body.categorie !== undefined) updates.categorie = req.body.categorie;
     if (req.body.unite !== undefined) updates.unite = req.body.unite;
-    if (req.body.quantiteActuelle !== undefined) updates.quantite_actuelle = Number(req.body.quantiteActuelle || 0);
+    if (req.body.quantiteActuelle !== undefined) {
+      return res.status(400).json({ message: 'Utilisez un ajustement d’inventaire pour modifier la quantité.' });
+    }
     if (req.body.seuilAlerte !== undefined) updates.seuil_alerte = Number(req.body.seuilAlerte || 0);
     if (req.body.prixUnitaire !== undefined) updates.prix_unitaire = Number(req.body.prixUnitaire || 0);
     if (req.body.fournisseur !== undefined) updates.fournisseur = req.body.fournisseur;

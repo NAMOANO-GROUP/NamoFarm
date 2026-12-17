@@ -50,6 +50,9 @@ supabase.getAdminClient = () => ({
   async rpc(name, args) {
     calls.push({ name, args });
     if (rpcError) return { data: null, error: rpcError };
+    if (name === 'planifier_mouvement_stock') {
+      return { data: { id: 'plan1', mouvement: args.p_mouvement }, error: null };
+    }
     if (name === 'enregistrer_mouvement_stock_atomique') {
       Object.assign(tables.stocks[0], { mouvements: args.p_mouvements_apres, quantite_actuelle: args.p_quantite_apres, prix_unitaire: args.p_prix_apres });
       return { data: structuredClone(tables.stocks[0]), error: null };
@@ -90,6 +93,8 @@ app.use('/finance', require('../routes/finance'));
 app.use('/stocks', require('../routes/stocks'));
 app.use('/cheptel', require('../routes/cheptel'));
 app.use('/commandes', require('../routes/commandes'));
+app.use('/clients', require('../routes/clients'));
+app.use('/crm', require('../routes/crm'));
 app.use('/bandes', require('../routes/bandes'));
 app.use('/dashboard', require('../routes/dashboard'));
 app.use('/reports', require('../routes/reports'));
@@ -151,6 +156,25 @@ test('achat de stock et cheptel transmettent les deux écritures à la transacti
   assert.equal(calls[1].name, 'enregistrer_mouvement_cheptel_atomique');
   assert.equal(calls[1].args.p_finance.montant, 100);
   assert.equal(tables.cheptels[0].effectif_actuel, 10);
+});
+
+test('entrée future planifiée sans modifier le stock ni enregistrer la finance immédiatement', async () => {
+  const res = await request('/stocks/s1/mouvement', 'POST', {
+    type: 'entree', quantite: 5, coutUnitaire: 3, date: '2999-01-01',
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).mouvementPlanifie, true);
+  assert.equal(calls[0].name, 'planifier_mouvement_stock');
+  assert.equal(calls[0].args.p_finance.montant, 15);
+  assert.equal(tables.stocks[0].quantite_actuelle, 10);
+  assert.equal(tables.tresorerie_mouvements.length, 0);
+});
+
+test('la quantité ne peut pas être modifiée sans mouvement d’inventaire', async () => {
+  const res = await request('/stocks/s1', 'PUT', { quantiteActuelle: 40 });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).message, /ajustement/);
+  assert.equal(tables.stocks[0].quantite_actuelle, 10);
 });
 
 test('absence de migration transactionnelle signalée sans écriture', async () => {
@@ -438,9 +462,11 @@ test('stock historique incohérent : inventaire obligatoire avant les mouvements
   assert.equal(calls.length, 0);
   res = await request('/stocks/s1/mouvement', 'POST', { type: 'ajustement', quantite: 100, date });
   assert.equal(res.status, 200);
-  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 20, date });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const dateReelle = new Date().toISOString();
+  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 20, date: dateReelle });
   assert.equal(res.status, 200);
-  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 10, date });
+  res = await request('/stocks/s1/mouvement', 'POST', { type: 'entree', quantite: 10, date: dateReelle });
   assert.equal(res.status, 200);
   assert.equal(tables.stocks[0].quantite_actuelle, 130);
 });
@@ -495,4 +521,52 @@ test('suppression d’un mouvement de cheptel signale un conflit sans écraser u
   assert.equal(calls[0].name, 'enregistrer_mouvement_cheptel_atomique');
   assert.equal(calls[0].args.p_mouvements_avant.length, 1);
   assert.equal(tables.cheptels[0].mouvements.length, 1);
+});
+
+test('archiver puis rétablir un client conserve ses commandes et interactions', async () => {
+  tables.clients = [{ id: 'c1', company_id: 'company', nom: 'Client', statut: 'actif', est_archive: false }];
+  tables.commandes[0].client_id = 'c1';
+  tables.crm_interactions = [{ id: 'i1', company_id: 'company', client_id: 'c1', contenu: 'Appel' }];
+  let res = await request('/clients/c1', 'DELETE');
+  assert.equal(res.status, 200);
+  assert.equal(tables.clients[0].est_archive, true);
+  assert.equal(tables.commandes[0].client_id, 'c1');
+  assert.equal(tables.crm_interactions[0].contenu, 'Appel');
+  res = await request('/clients/archives');
+  assert.equal((await res.json()).length, 1);
+  res = await request('/clients/c1/retablir', 'PUT');
+  assert.equal(res.status, 200);
+  assert.equal(tables.clients[0].est_archive, false);
+});
+
+test('le CA client utilise toutes les commandes payées sans inclure les commandes en attente', async () => {
+  tables.clients = [{ id: 'c1', company_id: 'company', nom: 'Client', statut: 'actif', est_archive: false, chiffre_affaires_cumul: 999 }];
+  tables.commandes = [
+    { id: '1', company_id: 'company', client_id: 'c1', statut: 'payee', montant_total: 100 },
+    { id: '2', company_id: 'company', client_id: 'c1', statut: 'payee', montant_total: 50 },
+    { id: '3', company_id: 'company', client_id: 'c1', statut: 'en_attente', montant_total: 300 },
+    { id: '4', company_id: 'company', client_id: null, client_snapshot: { _id: 'c1' }, statut: 'payee', montant_total: 25 },
+  ];
+  tables.crm_taches = [];
+  tables.crm_interactions = [];
+  let res = await request('/clients');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json())[0].chiffreAffairesCumul, 175);
+  res = await request('/crm/dashboard');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).topClients[0].chiffreAffairesCumul, 175);
+});
+
+test('les clients et alertes de stock ne sont pas tronqués par la limite serveur', async () => {
+  tables.clients = ['c1', 'c2', 'c3'].map((id) => ({
+    id, company_id: 'company', nom: id, statut: 'actif', est_archive: false,
+  }));
+  tables.stocks = ['s1', 's2', 's3'].map((id) => ({
+    id, company_id: 'company', nom: id, categorie: 'aliment', est_archive: false,
+    quantite_actuelle: 0, seuil_alerte: 1, mouvements: [],
+  }));
+  let res = await request('/clients');
+  assert.equal((await res.json()).length, 3);
+  res = await request('/stocks/alertes');
+  assert.equal((await res.json()).length, 3);
 });

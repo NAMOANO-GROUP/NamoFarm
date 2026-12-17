@@ -193,14 +193,13 @@ class _ClientsTabState extends State<ClientsTab> {
   Future<void> _delete(Client c) async {
     final ok = await confirmAction(
       context,
-      title: 'Supprimer le client',
-      message: 'Supprimer « ${c.nomComplet} » ?',
-      confirmLabel: 'Supprimer',
-      destructive: true,
+      title: 'Archiver le client',
+      message: 'Archiver « ${c.nomComplet} » ? Son historique sera conservé.',
+      confirmLabel: 'Archiver',
     );
     if (!ok || !mounted || c.id == null) return;
     final deleted = await context.read<ClientsProvider>().supprimerClient(c.id!);
-    if (mounted) showCrmSnack(context, deleted ? 'Client supprimé' : 'Suppression impossible');
+    if (mounted) showCrmSnack(context, deleted ? 'Client archivé' : (context.read<ClientsProvider>().lastError ?? 'Archivage impossible'));
   }
 
   @override
@@ -247,6 +246,12 @@ class _ClientsTabState extends State<ClientsTab> {
               const SizedBox(width: 6),
               _menuTri(provider, large),
               const SizedBox(width: 8),
+              if (canDelete)
+                IconButton(
+                  tooltip: 'Clients archivés',
+                  onPressed: () => afficherClientsArchives(context),
+                  icon: const Icon(Icons.archive_outlined),
+                ),
               IconButton.filled(
                 tooltip: 'Nouveau client',
                 onPressed: () => showClientFormDialog(context),
@@ -275,9 +280,19 @@ class _ClientsTabState extends State<ClientsTab> {
             ],
           ),
         ),
+        if (provider.lastError != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(children: [
+              Expanded(child: Text('Chargement impossible : ${provider.lastError}', style: TextStyle(color: Theme.of(context).colorScheme.error))),
+              TextButton(onPressed: provider.chargerClientsPourCrm, child: const Text('Réessayer')),
+            ]),
+          ),
         Expanded(
           child: provider.isLoading
               ? const Center(child: CircularProgressIndicator())
+              : provider.lastError != null && clients.isEmpty
+                  ? const Center(child: Text('Liste des clients indisponible.'))
               : clients.isEmpty
                   ? EmptyState(
                       icon: Icons.people_outline,

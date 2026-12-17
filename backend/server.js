@@ -14,6 +14,9 @@ if (weakSecrets.has(jwtSecret) || jwtSecret.length < 16) {
 
 const { authenticate } = require('./middleware/auth');
 const { createRateLimiter } = require('./middleware/rateLimiter');
+const { getAdminClient } = require('./services/supabase');
+const { getCompanyIdForUser } = require('./services/company_scope');
+const { traiterStocksPlanifies } = require('./services/stocks_planifies');
 
 const app = express();
 
@@ -68,20 +71,32 @@ const couveesRoutes = require('./routes/couvees');
 const santeRoutes = require('./routes/sante');
 const cheptelRoutes = require('./routes/cheptel');
 
+async function actualiserStocksPlanifies(req, res, next) {
+  try {
+    const api = getAdminClient();
+    const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+    await traiterStocksPlanifies(api, companyId);
+    return next();
+  } catch (error) {
+    console.error('Traitement des stocks planifiés impossible :', error.message);
+    return res.status(503).json({ message: error.message });
+  }
+}
+
 app.use('/api/auth', authRoutes);
-app.use('/api/bandes', authenticate, bandesRoutes);
+app.use('/api/bandes', authenticate, actualiserStocksPlanifies, bandesRoutes);
 app.use('/api/clients', authenticate, clientsRoutes);
 app.use('/api/fournisseurs', authenticate, fournisseursRoutes);
 app.use('/api/commandes', authenticate, commandesRoutes);
-app.use('/api/stocks', authenticate, stocksRoutes);
-app.use('/api/alertes', authenticate, alertesRoutes);
+app.use('/api/stocks', authenticate, actualiserStocksPlanifies, stocksRoutes);
+app.use('/api/alertes', authenticate, actualiserStocksPlanifies, alertesRoutes);
 app.use('/api/crm', authenticate, crmRoutes);
-app.use('/api/dashboard', authenticate, dashboardRoutes);
-app.use('/api/reports', authenticate, reportsRoutes);
-app.use('/api/finance', authenticate, financeRoutes);
+app.use('/api/dashboard', authenticate, actualiserStocksPlanifies, dashboardRoutes);
+app.use('/api/reports', authenticate, actualiserStocksPlanifies, reportsRoutes);
+app.use('/api/finance', authenticate, actualiserStocksPlanifies, financeRoutes);
 app.use('/api/roadmap', authenticate, roadmapRoutes);
 app.use('/api/reproduction', authenticate, couveesRoutes);
-app.use('/api/sante', authenticate, santeRoutes);
+app.use('/api/sante', authenticate, actualiserStocksPlanifies, santeRoutes);
 app.use('/api/cheptel', authenticate, cheptelRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/config', configRoutes);
@@ -97,3 +112,13 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Serveur NamoFarm démarré sur le port ${PORT}`);
 });
+
+async function traiterEcheancesStocks() {
+  try {
+    await traiterStocksPlanifies(getAdminClient());
+  } catch (error) {
+    console.error('Traitement périodique des stocks planifiés impossible :', error.message);
+  }
+}
+traiterEcheancesStocks();
+setInterval(traiterEcheancesStocks, 60 * 1000).unref();

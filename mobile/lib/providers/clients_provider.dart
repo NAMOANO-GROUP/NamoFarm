@@ -42,6 +42,7 @@ class ClientsProvider with ChangeNotifier {
   Future<void> chargerClients({String? statut}) async {
     await ensureFiltresRestaures();
     _isLoading = true;
+    _lastError = null;
     _visibleCount = _pageSize;
     notifyListeners();
     try {
@@ -49,6 +50,7 @@ class ClientsProvider with ChangeNotifier {
       _clients = data.map((json) => Client.fromJson(json)).toList();
     } catch (e) {
       debugPrint('Erreur: $e');
+      _lastError = e.toString().replaceFirst('Exception: ', '');
     }
     _isLoading = false;
     notifyListeners();
@@ -60,12 +62,14 @@ class ClientsProvider with ChangeNotifier {
       await setSearchQuery(query);
     }
     _isLoading = true;
+    _lastError = null;
     notifyListeners();
     try {
       final data = await ApiService.rechercherClients(query);
       _clients = data.map((json) => Client.fromJson(json)).toList();
     } catch (e) {
       debugPrint('Erreur: $e');
+      _lastError = e.toString().replaceFirst('Exception: ', '');
     }
     _isLoading = false;
     notifyListeners();
@@ -175,6 +179,24 @@ class ClientsProvider with ChangeNotifier {
     } catch (e) {
       _lastError = e.toString().replaceFirst('Exception: ', '');
       debugPrint('Erreur: $e');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<List<Client>> chargerArchives() async {
+    final data = await ApiService.getClientsArchives();
+    return data.map((json) => Client.fromJson(json)).toList();
+  }
+
+  Future<bool> retablirClient(String id) async {
+    try {
+      _lastError = null;
+      await ApiService.retablirClient(id);
+      await appliquerRecherchePersistante();
+      return true;
+    } catch (e) {
+      _lastError = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
       return false;
     }

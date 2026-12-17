@@ -7,6 +7,7 @@ import '../widgets/international_phone_field.dart';
 import '../widgets/filter_styles.dart';
 import '../widgets/app_form.dart';
 import '../widgets/form_section.dart';
+import 'crm/crm_common.dart';
 
 class ClientsScreen extends StatefulWidget {
   const ClientsScreen({super.key});
@@ -39,6 +40,14 @@ class _ClientsScreenState extends State<ClientsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('CRM - Clients'),
+        actions: [
+          if (context.watch<AuthProvider>().hasPermission('clients.delete'))
+            IconButton(
+              tooltip: 'Clients archivés',
+              onPressed: () => afficherClientsArchives(context),
+              icon: const Icon(Icons.archive_outlined),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -104,6 +113,12 @@ class _ClientsScreenState extends State<ClientsScreen> {
               builder: (context, provider, child) {
                 if (provider.isLoading) {
                   return const Center(child: CircularProgressIndicator());
+                }
+                if (provider.lastError != null) {
+                  return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text('Impossible de charger les clients : ${provider.lastError}'),
+                    TextButton(onPressed: provider.appliquerRecherchePersistante, child: const Text('Réessayer')),
+                  ]));
                 }
                 final filteredClients = _typeFilter.isEmpty
                     ? provider.clientsPage
@@ -182,7 +197,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
             children: [
               if (canDeleteClient)
                 IconButton(
-                  tooltip: 'Supprimer client',
+                  tooltip: 'Archiver client',
                   icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                   onPressed: () => _confirmDeleteClient(client),
                 ),
@@ -265,7 +280,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
                       _confirmDeleteClient(client);
                     },
                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                    label: const Text('Supprimer le client', style: TextStyle(color: Colors.redAccent)),
+                    label: const Text('Archiver le client', style: TextStyle(color: Colors.redAccent)),
                   ),
                 ),
               ],
@@ -289,14 +304,14 @@ class _ClientsScreenState extends State<ClientsScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Supprimer client'),
-        content: Text('Supprimer "${client.nomComplet}" ? Cette action est irréversible.'),
+        title: const Text('Archiver client'),
+        content: Text('Archiver "${client.nomComplet}" ? Son historique sera conservé.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Supprimer'),
+            child: const Text('Archiver'),
           ),
         ],
       ),
@@ -307,7 +322,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
     final ok = await context.read<ClientsProvider>().supprimerClient(clientId);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? 'Client supprimé' : 'Suppression impossible')),
+      SnackBar(content: Text(ok ? 'Client archivé' : (context.read<ClientsProvider>().lastError ?? 'Archivage impossible'))),
     );
   }
 

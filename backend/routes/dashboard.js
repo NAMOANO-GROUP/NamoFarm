@@ -213,10 +213,10 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
     const tauxMortalite = effectifInitial > 0 ? (mortaliteTotale / effectifInitial) * 100 : 0;
 
     const clientIds = [...new Set(commandes.map((commande) => String(commande.client_id || '')).filter(Boolean))];
-    const clientsRes = await api.from('clients').select('*').eq('company_id', companyId);
+    const clientsRes = await lireToutesPages(() => api.from('clients').select('*').eq('company_id', companyId));
     if (clientsRes.error) return res.status(500).json({ message: clientsRes.error.message });
 
-    const clients = clientsRes.data || [];
+    const clients = (clientsRes.data || []).filter((c) => c.est_archive !== true);
     const clientsActifs = bandeId
       ? clients.filter((c) => clientIds.includes(String(c.id)) && readStatus(c) === 'actif').length
       : clients.filter((c) => readStatus(c) === 'actif').length;
@@ -245,7 +245,7 @@ router.get('/global', requireAnyPermission(['dashboard.sales', 'dashboard.tech',
       return { _id: { y, m, d }, total };
     }).sort((a, b) => (a._id.y - b._id.y) || (a._id.m - b._id.m) || (a._id.d - b._id.d)).slice(-60);
 
-    const stocksRes = await api.from('stocks').select('quantite_actuelle,seuil_alerte').eq('company_id', companyId).eq('est_archive', false);
+    const stocksRes = await lireToutesPages(() => api.from('stocks').select('id,quantite_actuelle,seuil_alerte').eq('company_id', companyId).eq('est_archive', false));
     if (stocksRes.error) return res.status(500).json({ message: stocksRes.error.message });
     const stockBas = (stocksRes.data || []).filter((s) => Number(s.quantite_actuelle || 0) <= Number(s.seuil_alerte || 0)).length;
 

@@ -30,6 +30,7 @@ git push -u origin main
 
 Existing database: also run the migrations in `../backend/scripts/sql/`, in particular
 `add_crm_taches_checklist.sql` (CRM task checklists) and `add_alertes_planner.sql` (Todo: assignee, checklist, progress).
+Run the ordered migrations listed in [the backend README](../backend/README.md) before deploying the backend and mobile app.
 
 Notes:
 

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../models/tache_crm.dart';
+import '../../models/client.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/clients_provider.dart';
 import '../../providers/crm_provider.dart';
 import '../../utils/contact_launcher.dart';
 import '../../utils/crm_labels.dart';
@@ -63,6 +65,46 @@ void showCrmSnack(
       persist: false,
       duration: action == null ? const Duration(seconds: 4) : dureeAction,
     ));
+}
+
+Future<void> afficherClientsArchives(BuildContext context) async {
+  final provider = context.read<ClientsProvider>();
+  try {
+    final archives = await provider.chargerArchives();
+    if (!context.mounted) return;
+    final client = await showDialog<Client>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clients archivés'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: archives.isEmpty
+              ? const Text('Aucun client archivé.')
+              : ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final item in archives)
+                      ListTile(
+                        title: Text(item.nomComplet),
+                        trailing: TextButton(
+                          onPressed: item.id == null ? null : () => Navigator.pop(ctx, item),
+                          child: const Text('Rétablir'),
+                        ),
+                      ),
+                  ],
+                ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+      ),
+    );
+    if (client?.id == null || !context.mounted) return;
+    final ok = await provider.retablirClient(client!.id!);
+    if (context.mounted) {
+      showCrmSnack(context, ok ? 'Client rétabli' : (provider.lastError ?? 'Rétablissement impossible'));
+    }
+  } catch (e) {
+    if (context.mounted) showCrmSnack(context, 'Impossible de charger les archives : $e');
+  }
 }
 
 /// Coche / décoche une tâche (mise à jour instantanée) avec un bouton "Annuler" façon Planner.

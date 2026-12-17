@@ -4,6 +4,7 @@ const { getCompanyIdForUser } = require('../services/company_scope');
 const { requirePermission, requireAdmin } = require('../middleware/auth');
 const { normalizeChecklist, resetChecklist, writeWithOptionalColumns, nextEcheance } = require('../services/task_utils');
 const { alertesCommandes } = require('../services/livraisons_a_faire');
+const { lireToutesPages } = require('../services/pagination');
 
 // Colonnes ajoutées par scripts/sql/add_alertes_planner.sql (ignorées tant que la migration n'est pas faite).
 const PLANNER_COLUMNS = ['assigne_a', 'checklist', 'progression'];
@@ -16,6 +17,14 @@ function erreurTacheAtomique(res, error) {
     return res.status(503).json({ message: 'Exécutez add_taches_recurrentes_atomiques.sql dans Supabase.' });
   }
   return res.status(error.code === '40001' ? 409 : 500).json({ message: error.message });
+}
+
+function erreurTacheCrmAtomique(res, error) {
+  if (error.code === 'PGRST202') {
+    return res.status(503).json({ message: 'Exécutez add_taches_crm_atomiques.sql dans Supabase.' });
+  }
+  const status = error.code === '40001' ? 409 : error.code === 'P0002' ? 404 : 500;
+  return res.status(status).json({ message: error.message });
 }
 
 function csvEscape(value) {
@@ -122,7 +131,7 @@ router.get('/automatiques', requirePermission('alertes.read'), async (req, res) 
     const maintenant = new Date();
     const alertes = [];
 
-    const stocksRes = await api.from('stocks').select('id,nom,categorie,quantite_actuelle,seuil_alerte,unite').eq('company_id', companyId).eq('est_archive', false);
+    const stocksRes = await lireToutesPages(() => api.from('stocks').select('id,nom,categorie,quantite_actuelle,seuil_alerte,unite').eq('company_id', companyId).eq('est_archive', false));
     if (stocksRes.error) return res.status(500).json({ message: stocksRes.error.message });
 
     for (const s of stocksRes.data || []) {
@@ -148,7 +157,20 @@ router.get('/automatiques', requirePermission('alertes.read'), async (req, res) 
       });
     }
 
-    const bandesRes = await api.from('bandes').select('id,nom,evenements_sante,evenements_previsionnels,statut').eq('company_id', companyId).eq('statut', 'ouverte');
+    const echecsRes = await lireToutesPages(() => api.from('mouvements_stock_planifies')
+      .select('id,nom_stock,date_prevue,erreur').eq('company_id', companyId).eq('statut', 'erreur'));
+    if (echecsRes.error) return res.status(500).json({ message: echecsRes.error.message });
+    for (const mouvement of echecsRes.data) {
+      alertes.push({
+        id: `stock-planifie-${mouvement.id}`,
+        titre: `Mouvement de stock à vérifier : ${mouvement.nom_stock}`,
+        message: `${mouvement.erreur || 'Échec du mouvement planifié'}. Réessayez ou annulez dans Stocks.`,
+        type: 'stock_bas', priorite: 'haute', dateEcheance: mouvement.date_prevue,
+        source: 'stock', automatique: true,
+      });
+    }
+
+    const bandesRes = await lireToutesPages(() => api.from('bandes').select('id,nom,evenements_sante,evenements_previsionnels,statut').eq('company_id', companyId).eq('statut', 'ouverte'));
     if (bandesRes.error) return res.status(500).json({ message: bandesRes.error.message });
 
     for (const b of bandesRes.data || []) {
@@ -198,24 +220,24 @@ router.get('/automatiques', requirePermission('alertes.read'), async (req, res) 
       }
     }
 
-    const commandesRes = await api.from('commandes').select('*').eq('company_id', companyId);
+    const commandesRes = await lireToutesPages(() => api.from('commandes').select('*').eq('company_id', companyId));
     if (commandesRes.error) return res.status(500).json({ message: commandesRes.error.message });
 
     alertes.push(...alertesCommandes(commandesRes.data || [], maintenant));
 
-    const tachesRes = await api
+    const tachesRes = await lireToutesPages(() => api
       .from('crm_taches')
       .select('id,titre,description,date_echeance,priorite,statut,client_id')
       .eq('company_id', companyId)
-      .in('statut', ['a_faire', 'en_cours'])
-      .order('date_echeance', { ascending: true });
+      .in('statut', ['a_faire', 'en_cours']));
     if (tachesRes.error) return res.status(500).json({ message: tachesRes.error.message });
 
     let clientMap = new Map();
     const clientIds = [...new Set((tachesRes.data || []).map((t) => t.client_id).filter(Boolean))];
     if (clientIds.length) {
-      const clientRes = await api.from('clients').select('id,nom,prenom').eq('company_id', companyId).in('id', clientIds);
-      if (!clientRes.error) clientMap = new Map((clientRes.data || []).map((c) => [c.id, c]));
+      const clientRes = await lireToutesPages(() => api.from('clients').select('id,nom,prenom').eq('company_id', companyId));
+      if (clientRes.error) return res.status(500).json({ message: clientRes.error.message });
+      clientMap = new Map((clientRes.data || []).map((c) => [c.id, c]));
     }
 
     for (const tache of tachesRes.data || []) {
@@ -548,24 +570,11 @@ router.put('/:id/rouvrir', requirePermission('alertes.mark_done'), async (req, r
     if (original.data.automatique === true) {
       // Tâche automatique décochée : on retire son archive ; la règle la refera apparaître si elle est toujours d'actualité.
       if (original.data.source === 'crm_tache') {
-        const tache = await api
-          .from('crm_taches')
-          .select('id')
-          .eq('company_id', companyId)
-          .eq('statut', 'terminee')
-          .eq('titre', original.data.titre)
-          .order('updated_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (tache.error) return res.status(400).json({ message: tache.error.message });
-        if (tache.data) {
-          const relance = await api
-            .from('crm_taches')
-            .update({ statut: 'a_faire', updated_at: new Date().toISOString() })
-            .eq('company_id', companyId)
-            .eq('id', tache.data.id);
-          if (relance.error) return res.status(400).json({ message: relance.error.message });
-        }
+        const reopened = await api.rpc('rouvrir_tache_crm_atomique', {
+          p_company_id: companyId, p_alerte_id: req.params.id,
+        });
+        if (reopened.error) return erreurTacheCrmAtomique(res, reopened.error);
+        return res.json({ ...mapAlerteRow(reopened.data), statut: 'active', archiveSupprimee: true });
       }
       const removed = await api.from('alertes').delete().eq('company_id', companyId).eq('id', req.params.id);
       if (removed.error) return res.status(400).json({ message: removed.error.message });
@@ -590,44 +599,11 @@ router.put('/:id/fait', requirePermission('alertes.mark_done'), async (req, res)
 
     if (req.params.id.startsWith('crm-task-')) {
       const tacheId = req.params.id.replace('crm-task-', '');
-      const tacheRes = await api.from('crm_taches').select('*').eq('company_id', companyId).eq('id', tacheId).maybeSingle();
-      if (tacheRes.error) return res.status(400).json({ message: tacheRes.error.message });
-      if (!tacheRes.data) return res.status(404).json({ message: 'Tâche CRM non trouvée' });
-
-      if (tacheRes.data.statut === 'terminee') {
-        return res.json({ id: req.params.id, source: 'crm_tache', alreadyDone: true });
-      }
-
-      const updated = await api
-        .from('crm_taches')
-        .update({ statut: 'terminee', updated_at: new Date().toISOString() })
-        .eq('company_id', companyId)
-        .eq('id', tacheId)
-        .select('*')
-        .single();
-
-      if (updated.error) return res.status(400).json({ message: updated.error.message });
-
-      const archive = await api
-        .from('alertes')
-        .insert({
-          company_id: companyId,
-          titre: tacheRes.data.titre || 'Relance CRM',
-          message: tacheRes.data.description || 'Tâche CRM terminée',
-          type: 'vente',
-          date_echeance: tacheRes.data.date_echeance || new Date().toISOString(),
-          statut: 'faite',
-          recurrence: 'aucune',
-          priorite: tacheRes.data.priorite || 'moyenne',
-          source: 'crm_tache',
-          automatique: true,
-          updated_at: new Date().toISOString(),
-        })
-        .select('*')
-        .single();
-
-      if (archive.error) return res.status(400).json({ message: archive.error.message });
-      return res.json({ id: req.params.id, source: 'crm_tache', tache: updated.data });
+      const completed = await api.rpc('terminer_tache_crm_atomique', {
+        p_company_id: companyId, p_tache_id: tacheId,
+      });
+      if (completed.error) return erreurTacheCrmAtomique(res, completed.error);
+      return res.json({ id: req.params.id, source: 'crm_tache', ...completed.data });
     }
 
     if (

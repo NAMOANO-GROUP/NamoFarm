@@ -131,11 +131,10 @@ function computeCommandeTotal(row) {
   return computeCommandeBaseTotal(row) + computeFraisLivraisonTotal(row);
 }
 
-async function updateClientAfterCommandeCompat(apiClient, companyId, clientId, montant) {
+async function updateClientAfterCommandeCompat(apiClient, companyId, clientId) {
   let payload = {
     dernier_contact_le: new Date().toISOString(),
     statut: 'actif',
-    chiffre_affaires_cumul: Number(montant || 0),
     updated_at: new Date().toISOString(),
   };
 
@@ -158,32 +157,12 @@ async function updateClientAfterCommandeCompat(apiClient, companyId, clientId, m
       if (!updateRes.error) return updateRes;
       const missingWithLegacy = extractMissingColumn(updateRes.error);
       if (missingWithLegacy && missingWithLegacy !== 'companyId') {
-        if (
-          missingWithLegacy === 'chiffre_affaires_cumul'
-          && Object.prototype.hasOwnProperty.call(payload, 'chiffre_affaires_cumul')
-          && !Object.prototype.hasOwnProperty.call(payload, 'chiffreAffairesCumul')
-        ) {
-          payload.chiffreAffairesCumul = payload.chiffre_affaires_cumul;
-          delete payload.chiffre_affaires_cumul;
-          continue;
-        }
-
         if (Object.prototype.hasOwnProperty.call(payload, missingWithLegacy)) {
           delete payload[missingWithLegacy];
           continue;
         }
       }
       return updateRes;
-    }
-
-    if (
-      missingOnCompany === 'chiffre_affaires_cumul'
-      && Object.prototype.hasOwnProperty.call(payload, 'chiffre_affaires_cumul')
-      && !Object.prototype.hasOwnProperty.call(payload, 'chiffreAffairesCumul')
-    ) {
-      payload.chiffreAffairesCumul = payload.chiffre_affaires_cumul;
-      delete payload.chiffre_affaires_cumul;
-      continue;
     }
 
     if (
@@ -260,71 +239,18 @@ async function insertCommandeCompat(apiClient, payload) {
   };
 }
 
-async function updateCommandeCompat(apiClient, companyId, commandeId, updateObj, useSingle = true) {
-  let candidate = { ...updateObj };
-  let lastMissingColumn = '';
+async function modifierCommandeAtomique(apiClient, companyId, current, modifications, supprimer = false) {
+  return apiClient.rpc('modifier_commande_non_payee_atomique', {
+    p_company_id: companyId, p_commande_id: current.id, p_commande_avant: current,
+    p_modifications: modifications, p_supprimer: supprimer,
+  });
+}
 
-  for (let i = 0; i < 15; i += 1) {
-    let result = null;
-    let hadCompatHit = false;
-
-    for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-      const query = apiClient
-        .from('commandes')
-        .update(candidate)
-        .eq(companyColumn, companyId)
-        .eq('id', commandeId)
-        .select('*');
-      result = useSingle ? await query.single() : await query.maybeSingle();
-      if (!result.error) return result;
-
-      const missingCompanyColumn = extractMissingColumn(result.error);
-      if (missingCompanyColumn === companyColumn) {
-        hadCompatHit = true;
-        continue;
-      }
-      break;
-    }
-
-    if (result && !result.error) return result;
-
-    const missingColumn = extractMissingColumn(result?.error);
-    if (hadCompatHit && !missingColumn) {
-      continue;
-    }
-    if (!missingColumn) return result;
-    lastMissingColumn = missingColumn;
-
-    if (
-      missingColumn === 'historique_actions'
-      && Object.prototype.hasOwnProperty.call(candidate, 'historique_actions')
-      && !Object.prototype.hasOwnProperty.call(candidate, 'historiqueActions')
-    ) {
-      candidate.historiqueActions = candidate.historique_actions;
-    }
-    if (
-      missingColumn === 'date_livraison'
-      && Object.prototype.hasOwnProperty.call(candidate, 'date_livraison')
-      && !Object.prototype.hasOwnProperty.call(candidate, 'dateLivraison')
-    ) {
-      candidate.dateLivraison = candidate.date_livraison;
-    }
-
-    applyCommandeColumnAliases(candidate, missingColumn);
-
-    if (!Object.prototype.hasOwnProperty.call(candidate, missingColumn)) {
-      return result;
-    }
-
-    delete candidate[missingColumn];
+function erreurCommandeAtomique(res, error) {
+  if (error.code === 'PGRST202') {
+    return res.status(503).json({ message: 'Exécutez add_commandes_concurrentes.sql dans Supabase.' });
   }
-
-  return {
-    data: null,
-    error: {
-      message: `Mise a jour commande impossible: schema incompatible apres fallback (derniere colonne: ${lastMissingColumn || 'inconnue'})`,
-    },
-  };
+  return res.status(error.code === '40001' ? 409 : 500).json({ message: error.message });
 }
 
 async function listCommandesCompat(apiClient, companyId, configureQuery) {
@@ -614,8 +540,7 @@ router.post('/', requirePermission('commandes.create'), async (req, res) => {
     if (inserted.error) return res.status(400).json({ message: inserted.error.message });
 
     if (clientSnapshot) {
-      const montant = Number(payload.montant_total || 0);
-      const updateClient = await updateClientAfterCommandeCompat(apiClient, companyId, clientSnapshot.id, montant);
+      const updateClient = await updateClientAfterCommandeCompat(apiClient, companyId, clientSnapshot.id);
       if (updateClient.error) {
         console.warn('updateClientAfterCommandeCompat failed:', updateClient.error.message);
       }
@@ -722,9 +647,10 @@ router.put('/:id/statut', requireAnyPermission(['commandes.status.prepare', 'com
       }
       if (saved.error?.code === '40001') return res.status(409).json({ message: saved.error.message });
     } else {
-      saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
+      saved = await modifierCommandeAtomique(apiClient, companyId, current.data, {
         statut: nouveauStatut, historique_actions: historique, updated_at: new Date().toISOString(),
       });
+      if (saved.error) return erreurCommandeAtomique(res, saved.error);
     }
     if (saved.error) return res.status(500).json({ message: saved.error.message });
 
@@ -785,10 +711,10 @@ router.post('/:id/livraisons', requirePermission('commandes.livraison.create'), 
       utilisateur: getActorLabel(req),
     };
 
-    const livraisons = readLivraisons(current.data);
+    const livraisons = [...readLivraisons(current.data)];
     livraisons.push(livraison);
 
-    const historique = toArray(current.data.historique_actions);
+    const historique = [...toArray(current.data.historique_actions)];
     historique.push({
       action: 'ajout_livraison',
       auteur: getActorLabel(req),
@@ -798,14 +724,14 @@ router.post('/:id/livraisons', requirePermission('commandes.livraison.create'), 
 
     const totalCommande = computeCommandeBaseTotal(current.data) + computeFraisLivraisonTotal({ ...current.data, livraisons });
 
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
+    const saved = await modifierCommandeAtomique(apiClient, companyId, current.data, {
       livraisons,
       montant_total: totalCommande,
       historique_actions: historique,
       updated_at: new Date().toISOString(),
     });
 
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    if (saved.error) return erreurCommandeAtomique(res, saved.error);
     return res.status(201).json(mapCommandeRow(saved.data, null));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -825,7 +751,7 @@ router.put('/:id/livraisons/:livraisonId', requirePermission('commandes.livraiso
       return res.status(400).json({ message: 'Cette commande est dans l\'historique et n\'est plus modifiable' });
     }
 
-    const livraisons = readLivraisons(current.data);
+    const livraisons = [...readLivraisons(current.data)];
     const index = livraisons.findIndex((l) => String(l._id) === String(req.params.livraisonId));
     if (index === -1) return res.status(404).json({ message: 'Livraison non trouvée' });
 
@@ -837,7 +763,7 @@ router.put('/:id/livraisons/:livraisonId', requirePermission('commandes.livraiso
     if (req.body.commentaires != null) l.commentaires = req.body.commentaires;
     livraisons[index] = l;
 
-    const historique = toArray(current.data.historique_actions);
+    const historique = [...toArray(current.data.historique_actions)];
     historique.push({
       action: 'maj_livraison',
       auteur: getActorLabel(req),
@@ -847,14 +773,14 @@ router.put('/:id/livraisons/:livraisonId', requirePermission('commandes.livraiso
 
     const totalCommande = computeCommandeBaseTotal(current.data) + computeFraisLivraisonTotal({ ...current.data, livraisons });
 
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
+    const saved = await modifierCommandeAtomique(apiClient, companyId, current.data, {
       livraisons,
       montant_total: totalCommande,
       historique_actions: historique,
       updated_at: new Date().toISOString(),
     });
 
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    if (saved.error) return erreurCommandeAtomique(res, saved.error);
     return res.json(mapCommandeRow(saved.data, null));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -874,14 +800,14 @@ router.post('/:id/commentaires', requirePermission('commandes.comment'), async (
       return res.status(400).json({ message: 'Cette commande est dans l\'historique et n\'est plus modifiable' });
     }
 
-    const commentaires = toArray(current.data.commentaires);
+    const commentaires = [...toArray(current.data.commentaires)];
     commentaires.push({
       auteur: req.body.auteur || getActorLabel(req),
       message: req.body.message,
       date: new Date().toISOString(),
     });
 
-    const historique = toArray(current.data.historique_actions);
+    const historique = [...toArray(current.data.historique_actions)];
     historique.push({
       action: 'commentaire',
       auteur: req.body.auteur || getActorLabel(req),
@@ -889,13 +815,13 @@ router.post('/:id/commentaires', requirePermission('commandes.comment'), async (
       date: new Date().toISOString(),
     });
 
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, {
+    const saved = await modifierCommandeAtomique(apiClient, companyId, current.data, {
       commentaires,
       historique_actions: historique,
       updated_at: new Date().toISOString(),
     });
 
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    if (saved.error) return erreurCommandeAtomique(res, saved.error);
     return res.status(201).json(mapCommandeRow(saved.data, null));
   } catch (err) {
     return res.status(400).json({ message: err.message });
@@ -1011,9 +937,9 @@ router.put('/:id', requirePermission('commandes.update'), async (req, res) => {
     if (req.body.dateLivraison !== undefined) updates.date_livraison = req.body.dateLivraison;
     if (req.body.notes !== undefined) updates.notes = req.body.notes;
 
-    const saved = await updateCommandeCompat(apiClient, companyId, req.params.id, updates, false);
+    const saved = await modifierCommandeAtomique(apiClient, companyId, current.data, updates);
 
-    if (saved.error) return res.status(400).json({ message: saved.error.message });
+    if (saved.error) return erreurCommandeAtomique(res, saved.error);
     if (!saved.data) return res.status(404).json({ message: 'Commande non trouvée' });
 
     await safeAudit(apiClient, {
@@ -1198,30 +1124,8 @@ router.delete('/:id', requirePermission('commandes.delete'), async (req, res) =>
 
     const before = mapCommandeRow(current.data, null);
 
-    let removed = null;
-    for (const companyColumn of COMMANDES_COMPANY_COLUMNS) {
-      const result = await apiClient
-        .from('commandes')
-        .delete()
-        .eq(companyColumn, companyId)
-        .eq('id', req.params.id)
-        .select('id')
-        .maybeSingle();
-      if (!result.error) {
-        removed = result;
-        break;
-      }
-      const missing = extractMissingColumn(result.error);
-      if (missing !== companyColumn) {
-        removed = result;
-        break;
-      }
-    }
-
-    if (!removed) return res.status(500).json({ message: 'Suppression impossible (compat)' });
-
-    if (removed.error) return res.status(500).json({ message: removed.error.message });
-    if (!removed.data) return res.status(404).json({ message: 'Commande non trouvée' });
+    const removed = await modifierCommandeAtomique(apiClient, companyId, current.data, null, true);
+    if (removed.error) return erreurCommandeAtomique(res, removed.error);
 
     await safeAudit(apiClient, {
       userId: req.user.id || req.user._id,

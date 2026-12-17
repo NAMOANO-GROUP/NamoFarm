@@ -27,6 +27,36 @@ class FakeClientsProvider extends ClientsProvider {
   final List<Client> _list;
   @override
   List<Client> get clients => _list;
+  @override
+  Future<void> chargerClientsPourCrm() async {}
+}
+
+class FakeAdminAuthProvider extends FakeAuthProvider {
+  @override
+  bool hasPermission(String permission) => true;
+}
+
+class FakeArchivesClients extends FakeClientsProvider {
+  FakeArchivesClients() : super([]);
+  String? clientRetabli;
+
+  @override
+  Future<List<Client>> chargerArchives() async => [Client(id: 'c1', nom: 'Diop', prenom: 'Awa', telephone: '')];
+
+  @override
+  Future<bool> retablirClient(String id) async {
+    clientRetabli = id;
+    return true;
+  }
+}
+
+class FakeClientsEnErreur extends FakeClientsProvider {
+  FakeClientsEnErreur() : super([]);
+  int essais = 0;
+  @override
+  String? get lastError => 'Connexion impossible';
+  @override
+  Future<void> chargerClientsPourCrm() async { essais++; }
 }
 
 /// Faux provider CRM : tout reste en mémoire, aucun appel réseau.
@@ -313,6 +343,47 @@ void main() {
       expect(tester.takeException(), isNull, reason: '${screen.runtimeType}');
     }
     expect(find.text('Awa Diop Ndiaye'), findsOneWidget);
+  });
+
+  testWidgets('Clients : les archives restent accessibles sur petit écran', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _setSize(tester, const Size(390, 844));
+    final clients = FakeArchivesClients();
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<AuthProvider>(create: (_) => FakeAdminAuthProvider()),
+        ChangeNotifierProvider<ClientsProvider>.value(value: clients),
+      ],
+      child: const MaterialApp(home: Scaffold(body: ClientsTab())),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Clients archivés'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clients archivés'));
+    await tester.pumpAndSettle();
+    expect(find.text('Awa Diop'), findsOneWidget);
+    await tester.tap(find.text('Rétablir'));
+    await tester.pumpAndSettle();
+    expect(clients.clientRetabli, 'c1');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Clients : une erreur de chargement est visible et réessayable', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _setSize(tester, const Size(390, 844));
+    final clients = FakeClientsEnErreur();
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<AuthProvider>(create: (_) => FakeAuthProvider()),
+        ChangeNotifierProvider<ClientsProvider>.value(value: clients),
+      ],
+      child: const MaterialApp(home: Scaffold(body: ClientsTab())),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Connexion impossible'), findsOneWidget);
+    expect(find.text('Liste des clients indisponible.'), findsOneWidget);
+    await tester.tap(find.text('Réessayer'));
+    await tester.pumpAndSettle();
+    expect(clients.essais, 2);
   });
 
   testWidgets('Pipeline : une erreur de chargement est affichée au lieu de colonnes vides', (tester) async {

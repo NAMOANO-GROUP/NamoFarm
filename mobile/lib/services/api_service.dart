@@ -245,6 +245,13 @@ class ApiService {
   static Future<Map<String, dynamic>> ajouterMouvement(String stockId, Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/stocks/$stockId/mouvement', body: data)));
 
+  static Future<List<dynamic>> getMouvementsStockPlanifies() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/stocks/planifies')) ?? []);
+
+  static Future<void> agirSurMouvementStockPlanifie(String id, String action) async {
+    _ensureSuccess(await _put('/stocks/planifies/$id/$action'));
+  }
+
   static Future<Map<String, dynamic>> supprimerMouvementStock(String stockId, String mouvementId) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _delete('/stocks/$stockId/mouvements/$mouvementId')));
 
@@ -304,6 +311,13 @@ class ApiService {
 
   static Future<List<dynamic>> rechercherClients(String query) async =>
       List<dynamic>.from(_ensureSuccess(await _get('/clients/recherche', query: {'q': query})) ?? []);
+
+  static Future<List<dynamic>> getClientsArchives() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/clients/archives')) ?? []);
+
+  static Future<void> retablirClient(String id) async {
+    _ensureSuccess(await _put('/clients/$id/retablir'));
+  }
 
   static Future<Map<String, dynamic>> creerClient(Map<String, dynamic> data) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _post('/clients', body: data), accepted: const [201]));

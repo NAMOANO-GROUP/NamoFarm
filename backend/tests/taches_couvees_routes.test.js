@@ -90,6 +90,22 @@ test('tâche : migration manquante ou conflit signalés explicitement', async ()
   assert.equal(rows.alertes[0].statut, 'active');
 });
 
+test('tâche CRM : clôture et réouverture utilisent leur identifiant sans recherche par titre', async () => {
+  let res = await request('/alertes/crm-task-t1/fait', 'PUT');
+  assert.equal(res.status, 200);
+  assert.equal(calls[0].name, 'terminer_tache_crm_atomique');
+  assert.equal(calls[0].args.p_tache_id, 't1');
+  rows.alertes[0].automatique = true;
+  rows.alertes[0].source = 'crm_tache';
+  res = await request('/alertes/a1/rouvrir', 'PUT');
+  assert.equal(res.status, 200);
+  assert.equal(calls[1].name, 'rouvrir_tache_crm_atomique');
+  assert.equal(calls[1].args.p_alerte_id, 'a1');
+  rpcError = { code: '40001', message: 'Ancienne archive sans lien' };
+  res = await request('/alertes/a1/rouvrir', 'PUT');
+  assert.equal(res.status, 409);
+});
+
 test('couvée : refuse les valeurs incohérentes et conserve les données mesurées', async () => {
   let res = await request('/couvees/c1', 'PUT', { nbEclos: 11 });
   assert.equal(res.status, 400);

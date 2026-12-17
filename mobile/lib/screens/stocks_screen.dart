@@ -92,7 +92,10 @@ class _StocksScreenState extends State<StocksScreen> {
               children: [
                 Align(
                   alignment: Alignment.centerRight,
-                  child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+                  child: Wrap(children: [
+                    TextButton.icon(onPressed: _afficherPlanifies, icon: const Icon(Icons.schedule), label: const Text('Mouvements planifiés')),
+                    TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+                  ]),
                 ),
                 Expanded(child: EmptyState(
                   icon: Icons.inventory_2_outlined,
@@ -123,7 +126,10 @@ class _StocksScreenState extends State<StocksScreen> {
             children: [
               Align(
                 alignment: Alignment.centerRight,
-                child: TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+                child: Wrap(children: [
+                  TextButton.icon(onPressed: _afficherPlanifies, icon: const Icon(Icons.schedule), label: const Text('Mouvements planifiés')),
+                  TextButton.icon(onPressed: _afficherArchives, icon: const Icon(Icons.archive_outlined), label: const Text('Stocks archivés')),
+                ]),
               ),
               // Filtre et bouton d'ajout sur la même ligne (comme Fournisseurs).
               Row(
@@ -475,6 +481,73 @@ class _StocksScreenState extends State<StocksScreen> {
     }
   }
 
+  Future<void> _afficherPlanifies() async {
+    final provider = context.read<StocksProvider>();
+    try {
+      final mouvements = await provider.chargerMouvementsPlanifies();
+      if (!mounted) return;
+      final action = await showDialog<(String, String)>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Mouvements planifiés'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: mouvements.isEmpty
+                ? const Text('Aucun mouvement planifié.')
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in mouvements)
+                        ListTile(
+                          title: Text('${item['nom_stock']} · ${item['mouvement']['type']} ${item['mouvement']['quantite']}'),
+                          subtitle: Text([
+                            DateFormat('dd/MM/yyyy HH:mm').format(DateTime.parse(item['date_prevue'].toString()).toLocal()),
+                            if (item['statut'] == 'erreur') 'Échec : ${item['erreur']}',
+                          ].join('\n')),
+                          trailing: PopupMenuButton<String>(
+                            tooltip: 'Actions du mouvement',
+                            onSelected: (value) => Navigator.pop(ctx, (item['id'].toString(), value)),
+                            itemBuilder: (_) => [
+                              if (item['statut'] == 'erreur')
+                                const PopupMenuItem(value: 'reessayer', child: Text('Réessayer')),
+                              const PopupMenuItem(value: 'annuler', child: Text('Annuler')),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+        ),
+      );
+      if (action == null || !mounted) return;
+      if (action.$2 == 'annuler') {
+        final confirme = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Annuler ce mouvement ?'),
+            content: const Text('Le mouvement ne sera pas appliqué.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Retour')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Annuler le mouvement')),
+            ],
+          ),
+        );
+        if (confirme != true || !mounted) return;
+      }
+      await provider.agirSurMouvementPlanifie(action.$1, action.$2);
+      await provider.chargerStocks();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${action.$2 == 'annuler' ? 'Mouvement annulé' : 'Nouvelle tentative demandée'}'
+            '${provider.lastError == null ? '' : ', mais actualisation impossible : ${provider.lastError}'}'),
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Opération impossible : $e')));
+    }
+  }
+
   String _categorieLabel(String cat) {
     switch (cat) {
       case 'aliment': return 'Aliments';
@@ -513,7 +586,12 @@ class _StocksScreenState extends State<StocksScreen> {
         lastDate: DateTime(2100),
       );
       if (picked != null) {
-        setDialogState(() => dateMouvement = _normalizePickedDate(picked, fallbackTime: dateMouvement));
+        setDialogState(() {
+          final jourChoisi = DateUtils.dateOnly(picked);
+          dateMouvement = jourChoisi.isAfter(DateUtils.dateOnly(DateTime.now()))
+              ? jourChoisi
+              : _normalizePickedDate(picked, fallbackTime: dateMouvement);
+        });
       }
     }
 
@@ -544,6 +622,8 @@ class _StocksScreenState extends State<StocksScreen> {
                   trailing: const Icon(Icons.calendar_today),
                   onTap: () => choisirDate(setDialogState),
                 ),
+              if (type != 'ajustement' && dateMouvement.isAfter(DateTime.now()))
+                const Text('Ce mouvement sera appliqué à la date prévue.'),
               NumberField(
                 controller: qteCtrl,
                 label: type == 'ajustement'
@@ -576,7 +656,7 @@ class _StocksScreenState extends State<StocksScreen> {
                   'type': type,
                   'quantite': qte,
                   'motif': motifCtrl.text,
-                  'date': (type == 'ajustement' ? DateTime.now() : dateMouvement).toIso8601String(),
+                  'date': (type == 'ajustement' ? DateTime.now() : dateMouvement).toUtc().toIso8601String(),
                   if (prixUnitaire != null && prixUnitaire > 0) 'prixUnitaire': prixUnitaire,
                 });
                 if (!context.mounted) return;
@@ -585,7 +665,8 @@ class _StocksScreenState extends State<StocksScreen> {
                   SnackBar(
                     content: Text(
                       ok
-                          ? 'Mouvement enregistré'
+                          ? '${provider.dernierMouvementPlanifie ? 'Mouvement planifié' : 'Mouvement enregistré'}'
+                              '${provider.lastError == null ? '' : ', mais actualisation impossible : ${provider.lastError}'}'
                           : (provider.lastError?.isNotEmpty == true
                               ? provider.lastError!
                               : 'Erreur lors de la mise à jour du stock'),
@@ -674,7 +755,7 @@ class _StocksScreenState extends State<StocksScreen> {
         context: context,
         initialDate: dateStock,
         firstDate: DateTime(2000),
-        lastDate: DateTime(2100),
+        lastDate: DateTime.now(),
       );
       if (picked != null) {
         setDialogState(() => dateStock = _normalizePickedDate(picked, fallbackTime: dateStock));
@@ -729,19 +810,28 @@ class _StocksScreenState extends State<StocksScreen> {
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 final seuil = _parseDecimal(seuilCtrl.text) ?? 0;
                 final prix = _parseDecimal(prixCtrl.text) ?? 0;
                 if (nomCtrl.text.isEmpty) return;
-                Navigator.pop(ctx);
-                context.read<StocksProvider>().creerStock({
+                final provider = context.read<StocksProvider>();
+                final navigator = Navigator.of(ctx);
+                final messenger = ScaffoldMessenger.of(context);
+                final ok = await provider.creerStock({
                   'nom': nomCtrl.text,
                   'categorie': selectedCategorie,
                   'unite': uniteCtrl.text,
                   'seuilAlerte': seuil,
                   'prixUnitaire': prix,
-                  'date': dateStock.toIso8601String(),
+                  'date': dateStock.toUtc().toIso8601String(),
                 });
+                if (!ctx.mounted) return;
+                if (ok) navigator.pop();
+                messenger.showSnackBar(SnackBar(content: Text(
+                  ok
+                      ? (provider.lastError == null ? 'Stock ajouté' : 'Stock ajouté, mais actualisation impossible : ${provider.lastError}')
+                      : (provider.lastError ?? 'Création du stock impossible'),
+                )));
               },
               child: const Text('Ajouter'),
             ),
