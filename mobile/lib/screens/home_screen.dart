@@ -13,6 +13,7 @@ import 'planification_screen.dart';
 import 'profile_screen.dart';
 import 'config_screen.dart';
 import 'help_screen.dart';
+import 'rh_screen.dart';
 import '../config.dart';
 import '../providers/auth_provider.dart';
 import '../providers/nav_hub_provider.dart';
@@ -28,6 +29,7 @@ class _ModuleItem {
   final List<String> anyPermissions;
   final bool adminOnly;
   final bool alwaysVisible;
+  final List<String> roles;
 
   const _ModuleItem({
     required this.id,
@@ -38,6 +40,23 @@ class _ModuleItem {
     this.anyPermissions = const [],
     this.adminOnly = false,
     this.alwaysVisible = false,
+    this.roles = const [],
+  });
+}
+
+class _ErpDomain {
+  final String title;
+  final String description;
+  final IconData icon;
+  final Color color;
+  final List<String> moduleIds;
+
+  const _ErpDomain({
+    required this.title,
+    required this.description,
+    required this.icon,
+    required this.color,
+    required this.moduleIds,
   });
 }
 
@@ -170,6 +189,14 @@ class _HomeScreenState extends State<HomeScreen> {
       permission: 'dashboard:view',
     ),
     _ModuleItem(
+      id: 'rh',
+      page: RhScreen(),
+      desktopDestination: NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Personnel et paie'),
+      mobileDestination: NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Personnel et paie'),
+      permission: 'rh:view',
+      roles: ['admin', 'gestionnaire_ferme'],
+    ),
+    _ModuleItem(
       id: 'config',
       page: ConfigScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Config'),
@@ -196,6 +223,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final accessibleModules = navOrder.sort<_ModuleItem>(
       _modules.where((m) {
         if (m.alwaysVisible) return true;
+        if (m.roles.isNotEmpty) return m.roles.contains(auth.user?['role']) || (auth.isAdmin && m.roles.contains('admin'));
         if (m.adminOnly && !auth.isAdmin) return false;
         if (m.anyPermissions.isNotEmpty) return m.anyPermissions.any(auth.hasPermission);
         return auth.hasPermission(m.permission);
@@ -232,33 +260,61 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Palette de couleurs pour les tuiles de modules du hub (cyclique).
-  static const List<Color> _hubColors = [
-    Color(0xFF2E7D32), // vert
-    Color(0xFF1565C0), // bleu
-    Color(0xFF6A1B9A), // violet
-    Color(0xFFAD1457), // rose
-    Color(0xFFEF6C00), // orange
-    Color(0xFF00838F), // cyan
-    Color(0xFF4E342E), // brun
-    Color(0xFF283593), // indigo
-    Color(0xFFC62828), // rouge
-    Color(0xFF00695C), // teal
-    Color(0xFF558B2F), // vert olive
-    Color(0xFF37474F), // bleu-gris
-    Color(0xFF7B1FA2), // violet foncé
+  static const _domains = [
+    _ErpDomain(
+      title: 'Production',
+      description: 'Élevage, reproduction et suivi sanitaire',
+      icon: Icons.agriculture_outlined,
+      color: Color(0xFF1684B9),
+      moduleIds: ['bandes', 'cheptel', 'reproduction', 'sante'],
+    ),
+    _ErpDomain(
+      title: 'Finance et comptabilité',
+      description: 'Trésorerie et suivi financier',
+      icon: Icons.account_balance_outlined,
+      color: Color(0xFF008577),
+      moduleIds: ['finance'],
+    ),
+    _ErpDomain(
+      title: 'Achats et gestion des stocks',
+      description: 'Approvisionnement, fournisseurs et stocks',
+      icon: Icons.inventory_2_outlined,
+      color: Color(0xFFC85A21),
+      moduleIds: ['achats'],
+    ),
+    _ErpDomain(
+      title: 'Ventes et relation client',
+      description: 'Clients, commandes et suivi commercial',
+      icon: Icons.handshake_outlined,
+      color: Color(0xFF1764A8),
+      moduleIds: ['crm'],
+    ),
+    _ErpDomain(
+      title: 'Gestion de projet',
+      description: 'Planification, tâches et échéances',
+      icon: Icons.view_kanban_outlined,
+      color: Color(0xFFC63B4B),
+      moduleIds: ['planification', 'todo'],
+    ),
+    _ErpDomain(
+      title: 'Ressources humaines',
+      description: 'Gestion du personnel',
+      icon: Icons.groups_outlined,
+      color: Color(0xFF86539B),
+      moduleIds: ['rh'],
+    ),
   ];
 
   Widget _buildHub(BuildContext context, AuthProvider auth, List<_ModuleItem> modules) {
     final prenom = (auth.user?['prenom'] ?? '').toString().trim();
-    final size = MediaQuery.of(context).size;
-    final crossAxisCount = size.width > 900 ? 5 : (size.width > 600 ? 4 : 3);
+    final scheme = Theme.of(context).colorScheme;
+    final byId = {for (final module in modules) module.id: module};
+    final tools = ['dashboard', 'profil', 'config', 'aide'].map((id) => byId[id]).whereType<_ModuleItem>().toList();
 
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            // Bandeau de bienvenue compact, fixe en haut.
             Container(
               margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -307,7 +363,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Réorganiser le menu',
+                    tooltip: 'Réorganiser les favoris',
                     visualDensity: VisualDensity.compact,
                     color: Colors.white,
                     icon: const Icon(Icons.swap_vert),
@@ -316,24 +372,52 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            // Grille de modules scrollable.
             Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.all(12),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: crossAxisCount,
-                  mainAxisSpacing: 14,
-                  crossAxisSpacing: 14,
-                  childAspectRatio: 0.95,
-                ),
-                itemCount: modules.length,
-                itemBuilder: (context, i) {
-                  final m = modules[i];
-                  final color = _hubColors[i % _hubColors.length];
-                  return _hubTile(context, m.mobileDestination, color, () {
-                    setState(() => _currentId = m.id);
-                    context.read<NavHubProvider>().goModule();
-                  });
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = constraints.maxWidth >= 1000 ? 3 : (constraints.maxWidth >= 650 ? 2 : 1);
+                  final cardWidth = (constraints.maxWidth - 24 - (columns - 1) * 12) / columns;
+                  return ListView(
+                    key: const ValueKey('erp-hub'),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
+                    children: [
+                      Text('Votre espace de gestion', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 4),
+                      Text('Retrouvez vos activités par domaine.', style: TextStyle(color: scheme.onSurfaceVariant)),
+                      const SizedBox(height: 20),
+                      _hubSectionTitle(context, 'Accès rapides', 'Vos favoris de navigation'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [for (final module in modules.take(kNavFavoris)) _moduleChip(context, module)],
+                      ),
+                      const SizedBox(height: 24),
+                      _hubSectionTitle(context, 'Domaines ERP', 'Vos activités, organisées par métier'),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          for (final domain in _domains)
+                            if (domain.moduleIds.any(byId.containsKey))
+                              SizedBox(
+                                width: cardWidth,
+                                child: _domainCard(context, domain, [
+                                  for (final module in modules)
+                                    if (domain.moduleIds.contains(module.id)) module,
+                                ]),
+                              ),
+                        ],
+                      ),
+                      if (tools.isNotEmpty) ...[
+                        const SizedBox(height: 24),
+                        _hubSectionTitle(context, 'Espace personnel et administration', 'Vos outils généraux'),
+                        const SizedBox(height: 8),
+                        Wrap(spacing: 8, runSpacing: 8, children: [for (final module in tools) _moduleChip(context, module)]),
+                      ],
+                    ],
+                  );
                 },
               ),
             ),
@@ -343,50 +427,74 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _hubTile(BuildContext context, NavigationDestination dest, Color color, VoidCallback onTap) {
+  Widget _hubSectionTitle(BuildContext context, String title, String subtitle) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        Text(subtitle, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+      ],
+    );
+  }
+
+  Widget _moduleChip(BuildContext context, _ModuleItem module) {
+    return ActionChip(
+      key: ValueKey('hub-module-${module.id}'),
+      avatar: IconTheme(
+        data: IconThemeData(size: 18, color: Theme.of(context).colorScheme.primary),
+        child: module.mobileDestination.icon,
+      ),
+      label: Text(module.mobileDestination.label),
+      onPressed: () {
+        setState(() => _currentId = module.id);
+        context.read<NavHubProvider>().goModule();
+      },
+    );
+  }
+
+  Widget _domainCard(BuildContext context, _ErpDomain domain, List<_ModuleItem> modules) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Material(
-      color: color.withValues(alpha: isDark ? 0.06 : 0.10),
-      borderRadius: BorderRadius.circular(16),
-      elevation: 0,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: color.withValues(alpha: isDark ? 0.55 : 0.60),
-              width: 1.4,
-            ),
-          ),
-          padding: const EdgeInsets.all(10),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+    final scheme = Theme.of(context).colorScheme;
+    final color = isDark ? _lighten(domain.color) : domain.color;
+    return Container(
+      key: ValueKey('erp-domain-${domain.title}'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: domain.color.withValues(alpha: isDark ? 0.45 : 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 52,
-                height: 52,
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: isDark ? 0.28 : 0.20),
-                  shape: BoxShape.circle,
+                  color: domain.color.withValues(alpha: isDark ? 0.24 : 0.12),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: IconTheme(
-                  data: IconThemeData(color: isDark ? _lighten(color) : color, size: 26),
-                  child: dest.selectedIcon ?? dest.icon,
-                ),
+                child: Icon(domain.icon, color: color),
               ),
-              const SizedBox(height: 8),
-              Text(
-                dest.label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(domain.title, style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    Text(domain.description, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                  ],
+                ),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 4, children: [for (final module in modules) _moduleChip(context, module)]),
+        ],
       ),
     );
   }
@@ -445,7 +553,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// Feuille de réorganisation : glisser-déposer, les premiers modules vont dans la barre de navigation.
+  /// Feuille de réorganisation des favoris et de l'ordre dans chaque domaine.
   void _showReorganiser(BuildContext context, List<_ModuleItem> modules) {
     showModalBottomSheet<void>(
       context: context,
@@ -487,7 +595,7 @@ class _ReorganiserSheetState extends State<_ReorganiserSheet> {
               child: Row(
                 children: [
                   const Expanded(
-                    child: Text('Réorganiser le menu', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    child: Text('Réorganiser les favoris', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                   ),
                   TextButton(
                     onPressed: () async {
@@ -502,7 +610,7 @@ class _ReorganiserSheetState extends State<_ReorganiserSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Text(
-                'Maintenez et glissez pour changer l’ordre. Les $kNavFavoris premiers modules apparaissent dans la barre de navigation.',
+                'Maintenez et glissez pour changer l’ordre. Les $kNavFavoris premiers modules apparaissent dans les accès rapides et la barre de navigation.',
                 style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
             ),

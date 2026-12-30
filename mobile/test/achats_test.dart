@@ -12,6 +12,7 @@ import 'package:namofarm/screens/achats/fournisseur_detail_screen.dart';
 import 'package:namofarm/screens/achats_screen.dart';
 import 'package:namofarm/screens/stocks_screen.dart';
 import 'package:namofarm/utils/achats.dart';
+import 'package:namofarm/widgets/module_cartes.dart';
 import 'package:provider/provider.dart';
 
 class _Auth extends AuthProvider {
@@ -116,6 +117,36 @@ void _phone(WidgetTester tester, Size size) {
 }
 
 void main() {
+  testWidgets('Cartes de domaine : trois espaces restent accessibles sur grand écran', (tester) async {
+    _phone(tester, const Size(1400, 900));
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData.dark(),
+      home: ModuleCartesScreen(
+        titre: 'Domaine',
+        cartes: [
+          for (var i = 1; i <= 3; i++)
+            ModuleCarte(
+              cle: ValueKey('espace-$i'),
+              icone: Icons.folder_outlined,
+              couleur: Colors.teal,
+              titre: 'Espace $i',
+              description: 'Description',
+              page: (context, retour) => moduleSousPage(retour: retour, titre: 'Détail $i', body: const SizedBox()),
+            ),
+        ],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Choisissez un espace pour poursuivre.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('espace-3')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'Détail 3'), findsOneWidget);
+    await tester.tap(find.byTooltip('Retour'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('espace-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('Rapprochement stock ↔ fournisseur', () {
     test('reconnaît l’entreprise ou le nom du contact, sans tenir compte de la casse', () {
       expect(stockFourniPar(_stock('A', 'provenderie du sahel'), _sahel), isTrue);

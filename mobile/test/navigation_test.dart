@@ -13,10 +13,27 @@ class _Admin extends AuthProvider {
   bool get isAdmin => true;
 }
 
+class _ProductionOnly extends AuthProvider {
+  @override
+  bool hasPermission(String permission) => permission == 'bandes:view';
+}
+
+class _Role extends AuthProvider {
+  final String role;
+  _Role(this.role);
+  @override
+  Map<String, dynamic> get user => {'role': role};
+  @override
+  List<dynamic> get permissions => ['rh.read'];
+}
+
 Future<NavOrderProvider> _pumpHome(
   WidgetTester tester, {
   Map<String, Object> prefs = const {},
   Size size = const Size(390, 844),
+  AuthProvider? auth,
+  double textScale = 1,
+  Brightness brightness = Brightness.light,
 }) async {
   SharedPreferences.setMockInitialValues(prefs);
   tester.view.physicalSize = size;
@@ -28,20 +45,22 @@ Future<NavOrderProvider> _pumpHome(
   await order.load();
   await tester.pumpWidget(MultiProvider(
     providers: [
-      ChangeNotifierProvider<AuthProvider>(create: (_) => _Admin()),
+      ChangeNotifierProvider<AuthProvider>(create: (_) => auth ?? _Admin()),
       ChangeNotifierProvider(create: (_) => NavHubProvider()),
       ChangeNotifierProvider<NavOrderProvider>.value(value: order),
     ],
-    child: const MaterialApp(home: HomeScreen()),
+    child: MaterialApp(
+      theme: ThemeData(brightness: brightness),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: const HomeScreen(),
+    ),
   ));
   await tester.pumpAndSettle();
   return order;
 }
-
-List<String> _hubLabels(WidgetTester tester) => tester
-    .widgetList<Text>(find.descendant(of: find.byType(GridView), matching: find.byType(Text)))
-    .map((t) => t.data ?? '')
-    .toList();
 
 void main() {
   group('applyModuleOrder', () {
@@ -70,16 +89,54 @@ void main() {
     expect(prefs.getStringList('nav.moduleOrder'), isNull);
   });
 
-  testWidgets('Grille d’accueil : suit l’ordre enregistré et propose de réorganiser', (tester) async {
+  testWidgets('Accueil ERP : favoris enregistrés et domaines métiers', (tester) async {
     await _pumpHome(tester, prefs: {'nav.moduleOrder': ['aide', 'crm']});
 
-    final labels = _hubLabels(tester);
-    expect(labels.take(2), ['Aide', 'CRM']);
+    final chips = tester.widgetList<ActionChip>(find.byType(ActionChip)).take(2).toList();
+    expect((chips[0].label as Text).data, 'Aide');
+    expect((chips[1].label as Text).data, 'CRM');
+    expect(find.text('Domaines ERP'), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Finance et comptabilité')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Achats et gestion des stocks')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Ventes et relation client')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Gestion de projet')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsOneWidget);
+    expect(find.text('Personnel et paie'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Réorganiser le menu'));
+    await tester.tap(find.byTooltip('Réorganiser les favoris'));
     await tester.pumpAndSettle();
-    expect(find.text('Réorganiser le menu'), findsOneWidget);
+    expect(find.text('Réorganiser les favoris'), findsWidgets);
     expect(find.text('Barre de navigation'), findsNWidgets(kNavFavoris));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Les domaines et modules respectent les permissions', (tester) async {
+    await _pumpHome(tester, auth: _ProductionOnly());
+    expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Finance et comptabilité')), findsNothing);
+    expect(find.byKey(const ValueKey('erp-domain-Ventes et relation client')), findsNothing);
+    expect(find.byKey(const ValueKey('hub-module-bandes')), findsWidgets);
+    expect(find.byKey(const ValueKey('hub-module-reproduction')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('La permission RH ne suffit pas pour un commercial', (tester) async {
+    await _pumpHome(tester, auth: _Role('commercial'));
+    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsNothing);
+  });
+
+  testWidgets('Le gestionnaire a accès au personnel et à la paie', (tester) async {
+    await _pumpHome(tester, auth: _Role('gestionnaire_ferme'));
+    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hub-module-rh')), findsWidgets);
+  });
+
+  testWidgets('Accueil lisible en mode sombre sur petit écran avec texte agrandi', (tester) async {
+    await _pumpHome(tester, size: const Size(320, 700), textScale: 1.3, brightness: Brightness.dark);
+    await tester.drag(find.byKey(const ValueKey('erp-hub')), const Offset(0, -1800));
+    await tester.pumpAndSettle();
+    expect(find.text('Personnel et paie'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -98,7 +155,7 @@ void main() {
 
     await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Menu')));
     await tester.pumpAndSettle();
-    expect(find.byType(GridView), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-hub')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -120,7 +177,7 @@ void main() {
 
     await tester.tap(find.descendant(of: find.byType(NavigationRail), matching: find.text('Menu')));
     await tester.pumpAndSettle();
-    expect(find.byType(GridView), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-hub')), findsOneWidget);
   });
 
   testWidgets('Libellé « Tableau de bord » dans la barre du bas sans débordement', (tester) async {

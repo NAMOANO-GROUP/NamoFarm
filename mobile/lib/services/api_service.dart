@@ -350,6 +350,47 @@ class ApiService {
     }
 
   // COMMANDES
+  static Future<List<dynamic>> getEmployesRh() async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/rh/employes')));
+
+  static Future<Map<String, dynamic>> creerEmployeRh(Map<String, dynamic> data) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _post('/rh/employes', body: data), accepted: const [201]));
+
+  static Future<Map<String, dynamic>> modifierEmployeRh(String id, Map<String, dynamic> data) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _put('/rh/employes/$id', body: data)));
+
+  static Future<List<dynamic>> getPaiesRh(String id) async =>
+      List<dynamic>.from(_ensureSuccess(await _get('/rh/employes/$id/paies')));
+
+  static Future<Map<String, dynamic>> creerPaieRh(String id, Map<String, dynamic> data) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _post('/rh/employes/$id/paies', body: data), accepted: const [201]));
+
+  static Future<void> modifierPaieRh(String id, String paieId, Map<String, dynamic> data) async {
+    _ensureSuccess(await _put('/rh/employes/$id/paies/$paieId', body: data));
+  }
+
+  static Future<void> preparerPaiesRh() async {
+    _ensureSuccess(await _post('/rh/automatique', body: const {}));
+  }
+
+  static Future<Map<String, dynamic>> getParametresRh() async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _get('/rh/parametres')));
+
+  static Future<void> enregistrerParametresRh(Map<String, dynamic> data) async {
+    _ensureSuccess(await _put('/rh/parametres', body: data));
+  }
+
+  static Future<Map<String, dynamic>> getCongesRh(String id) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _get('/rh/employes/$id/conges')));
+
+  static Future<void> ajouterEvenementRh(String id, Map<String, dynamic> data) async {
+    _ensureSuccess(await _post('/rh/employes/$id/evenements', body: data), accepted: const [201]);
+  }
+
+  static Future<void> annulerEvenementRh(String id, String evenementId) async {
+    _ensureSuccess(await _post('/rh/employes/$id/evenements/$evenementId/annuler', body: const {}), accepted: const [201]);
+  }
+
   static Future<List<dynamic>> getCommandes() async =>
       List<dynamic>.from(_ensureSuccess(await _get('/commandes')) ?? []);
 

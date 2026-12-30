@@ -78,23 +78,38 @@ class _ModuleCartesScreenState extends State<ModuleCartesScreen> {
               appBar: AppBar(leading: const BrandLogo(), title: Text(widget.titre)),
               body: LayoutBuilder(
                 builder: (context, c) {
-                  final widgets = [
-                    for (var i = 0; i < cartes.length; i++) _Carte(carte: cartes[i], onTap: () => setState(() => _page = i)),
-                  ];
-                  final large = c.maxWidth >= 700;
+                  final scheme = Theme.of(context).colorScheme;
                   return SingleChildScrollView(
                     padding: const EdgeInsets.all(16),
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 900),
-                        child: large
-                            ? IntrinsicHeight(
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [for (final w in widgets) Expanded(child: Padding(padding: const EdgeInsets.all(6), child: w))],
-                                ),
-                              )
-                            : Column(children: [for (final w in widgets) Padding(padding: const EdgeInsets.only(bottom: 14), child: w)]),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Votre espace', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 4),
+                            Text('Choisissez un espace pour poursuivre.', style: TextStyle(color: scheme.onSurfaceVariant)),
+                            const SizedBox(height: 20),
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                final columns = constraints.maxWidth >= 650 ? 2 : 1;
+                                final width = (constraints.maxWidth - (columns - 1) * 14) / columns;
+                                return Wrap(
+                                  spacing: 14,
+                                  runSpacing: 14,
+                                  children: [
+                                    for (var i = 0; i < cartes.length; i++)
+                                      SizedBox(
+                                        width: width,
+                                        child: _Carte(carte: cartes[i], onTap: () => setState(() => _page = i)),
+                                      ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   );
@@ -116,6 +131,9 @@ class _Carte extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final sombre = Theme.of(context).brightness == Brightness.dark;
     final couleur = carte.couleur;
+    final visibleColor = sombre
+        ? HSLColor.fromColor(couleur).withLightness((HSLColor.fromColor(couleur).lightness + 0.25).clamp(0.0, 1.0)).toColor()
+        : couleur;
     return Material(
       key: carte.cle,
       color: couleur.withValues(alpha: sombre ? 0.07 : 0.10),
@@ -139,10 +157,10 @@ class _Carte extends StatelessWidget {
                       gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [couleur.withValues(alpha: 0.40), couleur.withValues(alpha: 0.15)]),
                       borderRadius: BorderRadius.circular(18),
                     ),
-                    child: Icon(carte.icone, size: 28, color: couleur),
+                    child: Icon(carte.icone, size: 28, color: visibleColor),
                   ),
                   const Spacer(),
-                  Icon(Icons.arrow_forward, color: couleur),
+                  Icon(Icons.arrow_forward, color: visibleColor),
                 ],
               ),
               const SizedBox(height: 16),

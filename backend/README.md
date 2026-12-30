@@ -116,3 +116,24 @@ L'ancien backend supprime aussi les clients : ne pas l'utiliser après l'activat
 l'application mobile pour afficher les mouvements planifiés, leurs erreurs et les clients archivés.
 
 Tests : `npm test`.
+
+## Personnel et paie
+
+Exécuter `scripts/sql/add_rh_personnel_paie.sql` avant de déployer le backend. Les dossiers et paies sont réservés
+aux administrateurs et gestionnaires de ferme ; les accès directs `anon` et `authenticated` aux tables sont interdits.
+Le script est relançable : le réexécuter après chaque mise à jour.
+
+- **Paie** : à l'ouverture de l'écran RH (`POST /api/rh/automatique`), un brouillon est créé pour chaque mois manquant
+  à partir du mois où le salaire a été renseigné, avec la base, les primes et les retenues fixes de la fiche (sans
+  prorata ni retenue automatique pour absence). Un brouillon se corrige ; une paie validée est figée. Modifier la
+  fiche ne change pas les brouillons déjà créés.
+- **CNSS / IUTS** : les taux proposés dans `services/rh_calculs.js` **n'ont pas été vérifiés**. Ils sont modifiables dans
+  les paramètres RH et aucune paie ne peut être validée tant que l'entreprise ne les a pas confirmés. Les primes sont
+  toutes traitées comme imposables ; les exonérations d'indemnités et la taxe patronale d'apprentissage ne sont pas gérées.
+- **Congés** : 1,5 jour par mois travaillé terminé (à partir du mois suivant une embauche en cours de mois), annulé par
+  une absence non payée ; 5 jours au plus reportés au 1er janvier, utilisables jusqu'à fin février. Décompte du lundi
+  au samedi hors jours fériés configurés. Solde initial zéro, jamais négatif.
+- **RTT** : 1 jour par dimanche travaillé enregistré, compteur distinct sans expiration.
+
+Une saisie de congé par un administrateur ou gestionnaire vaut approbation. Aucun paiement ni écriture de trésorerie
+n'est créé. Les affectations et les demandes par les salariés ne sont pas disponibles.
