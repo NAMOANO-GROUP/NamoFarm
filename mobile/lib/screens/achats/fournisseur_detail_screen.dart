@@ -11,6 +11,7 @@ import '../../utils/achats.dart';
 import '../../utils/contact_launcher.dart';
 import '../../utils/crm_labels.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/crm/contact_widgets.dart';
 import '../../widgets/crm/crm_widgets.dart';
 import '../../widgets/crm/tache_card.dart';
@@ -266,11 +267,7 @@ class _FournisseurDetailScreenState extends State<FournisseurDetailScreen> {
       CrmSectionHeader(
         "Fil d'activité",
         icon: Icons.timeline,
-        trailing: TextButton.icon(
-          onPressed: () => showInteractionDialog(context, clientId: _id),
-          icon: const Icon(Icons.add_comment_outlined, size: 18),
-          label: const Text('Consigner'),
-        ),
+        trailing: AddButton(tooltip: 'Consigner', icon: Icons.comment, onPressed: () => showInteractionDialog(context, clientId: _id)),
       ),
       if ((loading || _stocksLoading) && entries.isEmpty)
         const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()))
@@ -287,11 +284,7 @@ class _FournisseurDetailScreenState extends State<FournisseurDetailScreen> {
       CrmSectionHeader(
         'Relances ouvertes',
         icon: Icons.task_alt,
-        trailing: IconButton(
-          tooltip: 'Nouvelle tâche',
-          icon: const Icon(Icons.add_task),
-          onPressed: () => showTacheDialog(context, clientId: _id),
-        ),
+        trailing: AddButton(tooltip: 'Nouvelle tâche', icon: Icons.task_alt, onPressed: () => showTacheDialog(context, clientId: _id)),
       ),
       if (ouvertes.isEmpty)
         const CrmCard(child: Text('Aucune relance prévue.', style: TextStyle(color: Colors.grey)))

@@ -193,8 +193,8 @@ function mapMouvement(row) {
 function mouvementLie(row) {
   const source = (row.source || '').toString().toLowerCase();
   const reference = (row.reference_type || row.referenceType || '').toString().toLowerCase();
-  return ['vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel'].includes(source)
-    || ['commande', 'stock', 'cheptel'].includes(reference);
+  return ['vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel', 'reglement_dette'].includes(source)
+    || ['commande', 'stock', 'cheptel', 'dette'].includes(reference);
 }
 
 function inWeekdays(rowDate, weekdays) {

@@ -5,6 +5,7 @@ const { requirePermission, requireAdmin } = require('../middleware/auth');
 const { normalizeChecklist, resetChecklist, writeWithOptionalColumns, nextEcheance } = require('../services/task_utils');
 const { alertesCommandes } = require('../services/livraisons_a_faire');
 const { lireToutesPages } = require('../services/pagination');
+const { MESSAGE_MIGRATION, ErreurSerie, creerSerie, transformerEnSerie, modifierSerie } = require('../services/series_taches');
 
 // Colonnes ajoutées par scripts/sql/add_alertes_planner.sql (ignorées tant que la migration n'est pas faite).
 const PLANNER_COLUMNS = ['assigne_a', 'checklist', 'progression'];
@@ -62,9 +63,21 @@ function mapAlerteRow(row, bandeMap = new Map()) {
     assigneA: row.assigne_a || '',
     checklist: normalizeChecklist(row.checklist),
     progression: PROGRESSIONS.includes(row.progression) ? row.progression : 'a_faire',
+    serieId: row.serie_id || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+const parEcheance = (a, b) => new Date(a.date_echeance).getTime() - new Date(b.date_echeance).getTime();
+const parHistorique = (a, b) => (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime())
+  || parEcheance(b, a);
+
+/** Lit toutes les pages puis trie (la pagination impose un tri par identifiant). */
+async function lireTriees(construireRequete, tri) {
+  const result = await lireToutesPages(construireRequete);
+  if (!result.error) result.data.sort(tri);
+  return result;
 }
 
 function getPeriodBounds(period) {
@@ -107,14 +120,13 @@ router.get('/actives', requirePermission('alertes.read'), async (req, res) => {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    let query = api.from('alertes').select('*').eq('company_id', companyId).eq('statut', 'active').eq('automatique', false);
     const period = (req.query.period || 'all').toString().toLowerCase();
     const bounds = getPeriodBounds(period);
-    if (bounds) {
-      query = query.gte('date_echeance', bounds.start.toISOString()).lte('date_echeance', bounds.end.toISOString());
-    }
-
-    const result = await query.order('date_echeance', { ascending: true });
+    const result = await lireTriees(() => {
+      const query = api.from('alertes').select('*').eq('company_id', companyId).eq('statut', 'active').eq('automatique', false);
+      if (!bounds) return query;
+      return query.gte('date_echeance', bounds.start.toISOString()).lte('date_echeance', bounds.end.toISOString());
+    }, parEcheance);
     if (result.error) return res.status(500).json({ message: result.error.message });
 
     const bandeMap = await getBandeNameMap(api, companyId);
@@ -299,13 +311,12 @@ router.get('/retard', requirePermission('alertes.read'), async (req, res) => {
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
     const nowIso = new Date().toISOString();
 
-    const result = await api
+    const result = await lireTriees(() => api
       .from('alertes')
       .select('*')
       .eq('company_id', companyId)
       .eq('statut', 'active')
-      .lt('date_echeance', nowIso)
-      .order('date_echeance', { ascending: true });
+      .lt('date_echeance', nowIso), parEcheance);
 
     if (result.error) return res.status(500).json({ message: result.error.message });
     const bandeMap = await getBandeNameMap(api, companyId);
@@ -320,14 +331,12 @@ router.get('/historique', requirePermission('alertes.read'), async (req, res) =>
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const result = await api
+    const result = await lireTriees(() => api
       .from('alertes')
       .select('*')
       .eq('company_id', companyId)
       .in('statut', ['faite', 'ignoree'])
-      .eq('automatique', false)
-      .order('updated_at', { ascending: false })
-      .order('date_echeance', { ascending: false });
+      .eq('automatique', false), parHistorique);
 
     if (result.error) return res.status(500).json({ message: result.error.message });
     const bandeMap = await getBandeNameMap(api, companyId);
@@ -364,14 +373,12 @@ router.get('/historique/export.csv', requirePermission('alertes.read'), async (r
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
 
-    const result = await api
+    const result = await lireTriees(() => api
       .from('alertes')
       .select('*')
       .eq('company_id', companyId)
       .in('statut', ['faite', 'ignoree'])
-      .eq('automatique', false)
-      .order('updated_at', { ascending: false })
-      .order('date_echeance', { ascending: false });
+      .eq('automatique', false), parHistorique);
 
     if (result.error) return res.status(500).json({ message: result.error.message });
     const bandeMap = await getBandeNameMap(api, companyId);
@@ -473,6 +480,11 @@ router.post('/', requirePermission('alertes.create'), async (req, res) => {
       updated_at: new Date().toISOString(),
     };
 
+    if (payload.recurrence !== 'aucune' && !payload.automatique) {
+      const serie = await creerSerie(api, payload);
+      return res.status(201).json({ ...mapAlerteRow(serie.premiere), nombreOccurrences: serie.nombre });
+    }
+
     const created = await writeWithOptionalColumns(
       (p) => api.from('alertes').insert(p).select('*').single(),
       payload,
@@ -482,7 +494,7 @@ router.post('/', requirePermission('alertes.create'), async (req, res) => {
 
     return res.status(201).json(mapAlerteRow(created.data));
   } catch (err) {
-    return res.status(400).json({ message: err.message });
+    return res.status(err instanceof ErreurSerie ? err.status : 400).json({ message: err.message });
   }
 });
 
@@ -535,6 +547,21 @@ router.put('/:id', requirePermission('alertes.update'), async (req, res) => {
       updates.progression = req.body.progression;
     }
 
+    const ligne = existing.data;
+    const serieDemandee = req.query.portee === 'serie';
+    const etaitRecurrente = (ligne.recurrence || 'aucune') !== 'aucune';
+    const devientRecurrente = (updates.recurrence || 'aucune') !== 'aucune';
+
+    if (ligne.serie_id) {
+      if (serieDemandee) return res.json(mapAlerteRow(await modifierSerie(api, companyId, ligne, updates)));
+      delete updates.recurrence;
+      delete updates.recurrence_config;
+    } else if (!etaitRecurrente && devientRecurrente) {
+      return res.json(mapAlerteRow(await transformerEnSerie(api, companyId, ligne, updates)));
+    } else if (serieDemandee && etaitRecurrente && !('serie_id' in ligne)) {
+      return res.status(503).json({ message: MESSAGE_MIGRATION });
+    }
+
     const saved = await writeWithOptionalColumns(
       (p) => api
         .from('alertes')
@@ -550,7 +577,7 @@ router.put('/:id', requirePermission('alertes.update'), async (req, res) => {
     if (saved.error) return res.status(400).json({ message: saved.error.message });
     return res.json(mapAlerteRow(saved.data));
   } catch (err) {
-    return res.status(400).json({ message: err.message });
+    return res.status(err instanceof ErreurSerie ? err.status : 400).json({ message: err.message });
   }
 });
 
@@ -640,7 +667,8 @@ router.put('/:id/fait', requirePermission('alertes.mark_done'), async (req, res)
     if (!original.data) return res.status(404).json({ message: 'Alerte non trouvée' });
     const recurrence = (original.data.recurrence || 'aucune').toString();
     let prochaineData = null;
-    if (recurrence !== 'aucune') {
+    // Série : toutes les occurrences existent déjà, aucune suivante à créer.
+    if (recurrence !== 'aucune' && !original.data.serie_id) {
       const prochaine = nextEcheance(original.data.date_echeance, recurrence, original.data.recurrence_config || {});
       if (!prochaine) return res.status(400).json({ message: 'Impossible de calculer la prochaine occurrence.' });
       let prochaineFin = null;
@@ -655,7 +683,7 @@ router.put('/:id/fait', requirePermission('alertes.mark_done'), async (req, res)
       p_updated_at: original.data.updated_at, p_prochaine: prochaineData,
     });
     if (updated.error) return erreurTacheAtomique(res, updated.error);
-    return res.json({ ...mapAlerteRow(updated.data.alerte), prochaineId: updated.data.prochaineId, alreadyDone: updated.data.alreadyDone });
+    return res.json({ ...mapAlerteRow(updated.data.alerte), prochaineId: original.data.serie_id ? null : updated.data.prochaineId, alreadyDone: updated.data.alreadyDone });
   } catch (err) {
     return res.status(400).json({ message: err.message });
   }
@@ -683,6 +711,24 @@ router.delete('/:id', requirePermission('alertes.delete'), async (req, res) => {
   try {
     const api = getAdminClient();
     const companyId = await getCompanyIdForUser(api, req.user.id || req.user._id);
+
+    if (req.query.portee === 'serie') {
+      const existing = await api.from('alertes').select('*')
+        .eq('company_id', companyId).eq('id', req.params.id).maybeSingle();
+      if (existing.error) return res.status(500).json({ message: existing.error.message });
+      if (!existing.data) return res.status(404).json({ message: 'Alerte non trouvée' });
+      const { serie_id: serieId, recurrence } = existing.data;
+      if (serieId) {
+        // L'historique (occurrences faites ou ignorées) est conservé.
+        const removed = await api.from('alertes').delete()
+          .eq('company_id', companyId).eq('serie_id', serieId).eq('statut', 'active');
+        if (removed.error) return res.status(500).json({ message: removed.error.message });
+        return res.json({ message: 'Série supprimée' });
+      }
+      if ((recurrence || 'aucune') !== 'aucune' && !('serie_id' in existing.data)) {
+        return res.status(503).json({ message: MESSAGE_MIGRATION });
+      }
+    }
 
     const deleted = await api.from('alertes').delete().eq('company_id', companyId).eq('id', req.params.id);
     if (deleted.error) return res.status(500).json({ message: deleted.error.message });

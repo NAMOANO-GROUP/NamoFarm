@@ -60,6 +60,19 @@ List<Alerte> filtrerTodo(
     ..sort((a, b) => a.dateEcheance.compareTo(b.dateEcheance));
 }
 
+/// Pour les listes : d'une série, ne garde que les occurrences en retard et la prochaine à venir
+/// (le calendrier, lui, les affiche toutes).
+List<Alerte> prochainesOccurrences(List<Alerte> taches, {DateTime? now}) {
+  final today = now ?? DateTime.now();
+  bool aVenir(Alerte a) => a.serieId != null && dueBucketFor(a.dateEcheance, now: today) != DueBucket.enRetard;
+  final prochaines = <String, Alerte>{};
+  for (final a in taches.where(aVenir)) {
+    final p = prochaines[a.serieId!];
+    if (p == null || a.dateEcheance.isBefore(p.dateEcheance)) prochaines[a.serieId!] = a;
+  }
+  return taches.where((a) => !aVenir(a) || identical(prochaines[a.serieId], a)).toList();
+}
+
 /// Statistiques de la vue « Graphiques » (façon Planner).
 class TodoStats {
   final int aFaire;

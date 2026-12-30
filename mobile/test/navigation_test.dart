@@ -62,6 +62,14 @@ Future<NavOrderProvider> _pumpHome(
   return order;
 }
 
+Future<void> _ouvrirAide(WidgetTester tester) async {
+  final aide = find.byKey(const ValueKey('hub-module-aide'));
+  await tester.scrollUntilVisible(aide, 200);
+  await tester.ensureVisible(aide);
+  await tester.pumpAndSettle();
+  await tester.tap(aide);
+}
+
 void main() {
   group('applyModuleOrder', () {
     test('respecte l’ordre enregistré puis ajoute les nouveaux modules', () {
@@ -92,17 +100,18 @@ void main() {
   testWidgets('Accueil ERP : favoris enregistrés et domaines métiers', (tester) async {
     await _pumpHome(tester, prefs: {'nav.moduleOrder': ['aide', 'crm']});
 
-    final chips = tester.widgetList<ActionChip>(find.byType(ActionChip)).take(2).toList();
-    expect((chips[0].label as Text).data, 'Aide');
-    expect((chips[1].label as Text).data, 'CRM');
-    expect(find.text('Domaines ERP'), findsOneWidget);
     expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Finance et comptabilité')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Achats et gestion des stocks')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Ventes et relation client')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Gestion de projet')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Comptabilité Finance')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Logistique Gestion des stocks')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Ventes CRM')), findsOneWidget);
+    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('erp-domain-Management')), 200);
+    expect(find.byKey(const ValueKey('erp-domain-Management')), findsOneWidget);
+    // ListView paresseuse : le dernier bloc apparaît en faisant défiler.
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('erp-domain-Général')), 300);
     expect(find.text('Personnel et paie'), findsOneWidget);
+    await tester.drag(find.byKey(const ValueKey('erp-hub')), const Offset(0, 2000));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Réorganiser les favoris'));
     await tester.pumpAndSettle();
@@ -114,8 +123,8 @@ void main() {
   testWidgets('Les domaines et modules respectent les permissions', (tester) async {
     await _pumpHome(tester, auth: _ProductionOnly());
     expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Finance et comptabilité')), findsNothing);
-    expect(find.byKey(const ValueKey('erp-domain-Ventes et relation client')), findsNothing);
+    expect(find.byKey(const ValueKey('erp-domain-Comptabilité Finance')), findsNothing);
+    expect(find.byKey(const ValueKey('erp-domain-Ventes CRM')), findsNothing);
     expect(find.byKey(const ValueKey('hub-module-bandes')), findsWidgets);
     expect(find.byKey(const ValueKey('hub-module-reproduction')), findsNothing);
     expect(tester.takeException(), isNull);
@@ -123,13 +132,13 @@ void main() {
 
   testWidgets('La permission RH ne suffit pas pour un commercial', (tester) async {
     await _pumpHome(tester, auth: _Role('commercial'));
-    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsNothing);
+    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsNothing);
   });
 
   testWidgets('Le gestionnaire a accès au personnel et à la paie', (tester) async {
     await _pumpHome(tester, auth: _Role('gestionnaire_ferme'));
-    expect(find.byKey(const ValueKey('erp-domain-Ressources humaines')), findsOneWidget);
-    expect(find.byKey(const ValueKey('hub-module-rh')), findsWidgets);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('hub-module-rh')), 200);
+    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsOneWidget);
   });
 
   testWidgets('Accueil lisible en mode sombre sur petit écran avec texte agrandi', (tester) async {
@@ -143,7 +152,7 @@ void main() {
   testWidgets('Barre du bas : 4 favoris + Menu qui ramène à la grille', (tester) async {
     await _pumpHome(tester, prefs: {'nav.moduleOrder': ['aide', 'crm', 'bandes', 'finance']});
 
-    await tester.tap(find.text('Aide').first);
+    await _ouvrirAide(tester);
     await tester.pumpAndSettle();
     expect(find.byType(HelpScreen), findsOneWidget);
 
@@ -166,7 +175,7 @@ void main() {
       size: const Size(1400, 900),
     );
 
-    await tester.tap(find.text('Aide').first);
+    await _ouvrirAide(tester);
     await tester.pumpAndSettle();
     expect(find.byType(HelpScreen), findsOneWidget);
     final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
@@ -182,7 +191,7 @@ void main() {
 
   testWidgets('Libellé « Tableau de bord » dans la barre du bas sans débordement', (tester) async {
     await _pumpHome(tester, prefs: {'nav.moduleOrder': ['dashboard', 'aide', 'crm', 'finance']});
-    await tester.tap(find.text('Aide').first);
+    await _ouvrirAide(tester);
     await tester.pumpAndSettle();
     expect(find.descendant(of: find.byType(NavigationBar), matching: find.text('Tableau de bord')), findsOneWidget);
     expect(tester.takeException(), isNull);

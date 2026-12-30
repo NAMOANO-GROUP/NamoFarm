@@ -5,6 +5,7 @@ import '../../providers/crm_provider.dart';
 import '../../services/api_service.dart';
 import '../../utils/crm_labels.dart';
 import '../../utils/csv_export.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/crm/kanban_board.dart';
 import '../../widgets/crm/tache_card.dart';
 import '../../widgets/empty_state.dart';
@@ -144,12 +145,7 @@ class _RelancesTabState extends State<RelancesTab> {
                   PopupMenuItem(value: 'clear', enabled: historique.isNotEmpty, child: const Text("Effacer l'historique")),
                 ],
               ),
-              IconButton.filled(
-                tooltip: 'Nouvelle tâche',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.add_task, size: 18),
-                onPressed: () => showTacheDialog(context),
-              ),
+              AddButton(tooltip: 'Nouvelle tâche', icon: Icons.task_alt, onPressed: () => showTacheDialog(context)),
             ],
           ),
         ),

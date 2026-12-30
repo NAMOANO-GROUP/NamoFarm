@@ -29,6 +29,9 @@ class Alerte {
   final String? clientId;
   final String? crmTacheId;
 
+  /// Identifiant commun aux occurrences d'une tâche périodique.
+  final String? serieId;
+
   Alerte({
     this.id,
     required this.titre,
@@ -51,6 +54,7 @@ class Alerte {
     this.stockId,
     this.clientId,
     this.crmTacheId,
+    this.serieId,
   });
 
   factory Alerte.fromJson(Map<String, dynamic> json) {
@@ -80,6 +84,7 @@ class Alerte {
       stockId: json['stockId']?.toString(),
       clientId: json['clientId']?.toString(),
       crmTacheId: json['crmTacheId']?.toString(),
+      serieId: json['serieId']?.toString(),
     );
   }
 
@@ -123,6 +128,7 @@ class Alerte {
       stockId: stockId,
       clientId: clientId,
       crmTacheId: crmTacheId,
+      serieId: serieId,
     );
   }
 

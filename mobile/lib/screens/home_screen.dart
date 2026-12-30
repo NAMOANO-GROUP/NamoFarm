@@ -14,7 +14,12 @@ import 'profile_screen.dart';
 import 'config_screen.dart';
 import 'help_screen.dart';
 import 'rh_screen.dart';
+import 'comptabilite_screen.dart';
 import '../config.dart';
+import '../models/alerte.dart';
+import '../utils/crm_labels.dart';
+import '../widgets/recurrence_picker.dart' show kMoisFr;
+import '../providers/alertes_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/nav_hub_provider.dart';
 import '../providers/nav_order_provider.dart';
@@ -46,14 +51,12 @@ class _ModuleItem {
 
 class _ErpDomain {
   final String title;
-  final String description;
   final IconData icon;
   final Color color;
   final List<String> moduleIds;
 
   const _ErpDomain({
     required this.title,
-    required this.description,
     required this.icon,
     required this.color,
     required this.moduleIds,
@@ -77,7 +80,14 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     // À l'entrée dans l'app (après connexion) on affiche la page hub.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) context.read<NavHubProvider>().reset();
+      if (!mounted) return;
+      context.read<NavHubProvider>().reset();
+      final auth = context.read<AuthProvider>();
+      if (auth.isAdmin || auth.hasPermission('alertes:view')) {
+        final alertes = context.read<AlertesProvider?>();
+        alertes?.chargerAlertes(period: 'all');
+        alertes?.chargerAlertesAutomatiques();
+      }
     });
   }
 
@@ -182,6 +192,13 @@ class _HomeScreenState extends State<HomeScreen> {
       permission: 'finance:view',
     ),
     _ModuleItem(
+      id: 'comptabilite',
+      page: ComptabiliteScreen(),
+      desktopDestination: NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book), label: 'Comptabilité'),
+      mobileDestination: NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book), label: 'Comptabilité'),
+      permission: 'finance:view',
+    ),
+    _ModuleItem(
       id: 'planification',
       page: PlanificationScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Planification'),
@@ -263,163 +280,210 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _domains = [
     _ErpDomain(
       title: 'Production',
-      description: 'Élevage, reproduction et suivi sanitaire',
       icon: Icons.agriculture_outlined,
       color: Color(0xFF1684B9),
       moduleIds: ['bandes', 'cheptel', 'reproduction', 'sante'],
     ),
     _ErpDomain(
-      title: 'Finance et comptabilité',
-      description: 'Trésorerie et suivi financier',
+      title: 'Comptabilité Finance',
       icon: Icons.account_balance_outlined,
       color: Color(0xFF008577),
-      moduleIds: ['finance'],
+      moduleIds: ['finance', 'comptabilite'],
     ),
     _ErpDomain(
-      title: 'Achats et gestion des stocks',
-      description: 'Approvisionnement, fournisseurs et stocks',
-      icon: Icons.inventory_2_outlined,
+      title: 'Logistique Gestion des stocks',
+      icon: Icons.local_shipping_outlined,
       color: Color(0xFFC85A21),
       moduleIds: ['achats'],
     ),
     _ErpDomain(
-      title: 'Ventes et relation client',
-      description: 'Clients, commandes et suivi commercial',
+      title: 'Ventes CRM',
       icon: Icons.handshake_outlined,
       color: Color(0xFF1764A8),
       moduleIds: ['crm'],
     ),
     _ErpDomain(
-      title: 'Gestion de projet',
-      description: 'Planification, tâches et échéances',
-      icon: Icons.view_kanban_outlined,
-      color: Color(0xFFC63B4B),
-      moduleIds: ['planification', 'todo'],
-    ),
-    _ErpDomain(
-      title: 'Ressources humaines',
-      description: 'Gestion du personnel',
+      title: 'Ressources Humaines',
       icon: Icons.groups_outlined,
       color: Color(0xFF86539B),
       moduleIds: ['rh'],
     ),
+    _ErpDomain(
+      title: 'Management',
+      icon: Icons.view_kanban_outlined,
+      color: Color(0xFFC63B4B),
+      moduleIds: ['planification', 'todo'],
+    ),
   ];
+
+  static const _general = _ErpDomain(
+    title: 'Général',
+    icon: Icons.tune,
+    color: Color(0xFF546E7A),
+    moduleIds: ['dashboard', 'profil', 'config', 'aide'],
+  );
+
+  static const _jours = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+
+  void _ouvrirModule(String id) {
+    setState(() => _currentId = id);
+    context.read<NavHubProvider>().goModule();
+  }
 
   Widget _buildHub(BuildContext context, AuthProvider auth, List<_ModuleItem> modules) {
     final prenom = (auth.user?['prenom'] ?? '').toString().trim();
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final byId = {for (final module in modules) module.id: module};
-    final tools = ['dashboard', 'profil', 'config', 'aide'].map((id) => byId[id]).whereType<_ModuleItem>().toList();
+    final alertes = context.watch<AlertesProvider?>();
+    final todo = byId.containsKey('todo') && alertes != null
+        ? [...alertes.alertes, ...alertes.alertesAutomatiques].where((a) {
+            final b = dueBucketFor(a.dateEcheance);
+            return b == DueBucket.enRetard || b == DueBucket.aujourdhui;
+          }).toList()
+        : const <Alerte>[];
+    final now = DateTime.now();
+    final date = '${_jours[now.weekday - 1]} ${now.day} ${kMoisFr[now.month - 1].toLowerCase()}';
 
     return Scaffold(
       body: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF0B5D3B), Color(0xFF2E7D32)],
-                ),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Image.asset('assets/logo/namofarm.png', height: 30,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink()),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          auth.appName,
-                          style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          prenom.isNotEmpty ? 'Bienvenue, $prenom 👋' : 'Bienvenue 👋',
-                          style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 12),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      'v$kAppVersion',
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Réorganiser les favoris',
-                    visualDensity: VisualDensity.compact,
-                    color: Colors.white,
-                    icon: const Icon(Icons.swap_vert),
-                    onPressed: () => _showReorganiser(context, modules),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = constraints.maxWidth >= 1000 ? 3 : (constraints.maxWidth >= 650 ? 2 : 1);
-                  final cardWidth = (constraints.maxWidth - 24 - (columns - 1) * 12) / columns;
-                  return ListView(
-                    key: const ValueKey('erp-hub'),
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
-                    children: [
-                      Text('Votre espace de gestion', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 4),
-                      Text('Retrouvez vos activités par domaine.', style: TextStyle(color: scheme.onSurfaceVariant)),
-                      const SizedBox(height: 20),
-                      _hubSectionTitle(context, 'Accès rapides', 'Vos favoris de navigation'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [for (final module in modules.take(kNavFavoris)) _moduleChip(context, module)],
-                      ),
-                      const SizedBox(height: 24),
-                      _hubSectionTitle(context, 'Domaines ERP', 'Vos activités, organisées par métier'),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 12,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 1000 ? 3 : (constraints.maxWidth >= 650 ? 2 : 1);
+            final cardWidth = (constraints.maxWidth - 24 - (columns - 1) * 12) / columns;
+            return ListView(
+              key: const ValueKey('erp-hub'),
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+              children: [
+                Row(
+                  children: [
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          for (final domain in _domains)
-                            if (domain.moduleIds.any(byId.containsKey))
-                              SizedBox(
-                                width: cardWidth,
-                                child: _domainCard(context, domain, [
-                                  for (final module in modules)
-                                    if (domain.moduleIds.contains(module.id)) module,
-                                ]),
-                              ),
+                          Text(
+                            prenom.isNotEmpty ? 'Bonjour, $prenom' : 'Bonjour',
+                            style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                          Text('${auth.appName} · $date', style: TextStyle(color: scheme.onSurfaceVariant)),
                         ],
                       ),
-                      if (tools.isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        _hubSectionTitle(context, 'Espace personnel et administration', 'Vos outils généraux'),
-                        const SizedBox(height: 8),
-                        Wrap(spacing: 8, runSpacing: 8, children: [for (final module in tools) _moduleChip(context, module)]),
+                    ),
+                    IconButton(
+                      tooltip: 'Réorganiser les favoris',
+                      icon: const Icon(Icons.swap_vert),
+                      onPressed: () => _showReorganiser(context, modules),
+                    ),
+                  ],
+                ),
+                if (todo.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  _bandeauJour(todo),
+                ],
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final domain in [..._domains, _general])
+                      if (domain.moduleIds.any(byId.containsKey))
+                        SizedBox(
+                          width: cardWidth,
+                          child: _domainCard(context, domain, [
+                            for (final module in modules)
+                              if (domain.moduleIds.contains(module.id)) module,
+                          ], badges: {'todo': todo.length}),
+                        ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Text('v$kAppVersion', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Résumé du jour, calculé à partir des tâches en retard ou dues aujourd'hui.
+  Widget _bandeauJour(List<Alerte> todo) {
+    final chiffres = [
+      (todo.where((a) => dueBucketFor(a.dateEcheance) == DueBucket.aujourdhui).length, "Tâches aujourd'hui"),
+      (todo.where((a) => dueBucketFor(a.dateEcheance) == DueBucket.enRetard).length, 'En retard'),
+      (todo.where((a) => a.source == 'sanitaire').length, 'Alertes santé'),
+    ];
+    return Material(
+      key: const ValueKey('hub-aujourdhui'),
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(18),
+      child: Ink(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(colors: [Color(0xFF0B5D3B), Color(0xFF2E7D32)]),
+        ),
+        child: InkWell(
+          onTap: () => _ouvrirModule('todo'),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (valeur, libelle) in chiffres)
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Text('$valeur',
+                            style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
+                        Text(libelle,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12)),
                       ],
-                    ],
-                  );
-                },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _moduleTile(BuildContext context, _ModuleItem module, Color color, int badge) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return InkWell(
+      key: ValueKey('hub-module-${module.id}'),
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _ouvrirModule(module.id),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        child: Column(
+          children: [
+            Badge(
+              isLabelVisible: badge > 0,
+              label: Text('$badge'),
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: isDark ? 0.24 : 0.12),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: IconTheme(
+                  data: IconThemeData(size: 26, color: isDark ? _lighten(color) : color),
+                  child: module.mobileDestination.icon,
+                ),
               ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              module.mobileDestination.label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -427,73 +491,36 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _hubSectionTitle(BuildContext context, String title, String subtitle) {
+  Widget _domainCard(BuildContext context, _ErpDomain domain, List<_ModuleItem> modules,
+      {Map<String, int> badges = const {}}) {
     final scheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-        Text(subtitle, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-      ],
-    );
-  }
-
-  Widget _moduleChip(BuildContext context, _ModuleItem module) {
-    return ActionChip(
-      key: ValueKey('hub-module-${module.id}'),
-      avatar: IconTheme(
-        data: IconThemeData(size: 18, color: Theme.of(context).colorScheme.primary),
-        child: module.mobileDestination.icon,
-      ),
-      label: Text(module.mobileDestination.label),
-      onPressed: () {
-        setState(() => _currentId = module.id);
-        context.read<NavHubProvider>().goModule();
-      },
-    );
-  }
-
-  Widget _domainCard(BuildContext context, _ErpDomain domain, List<_ModuleItem> modules) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final scheme = Theme.of(context).colorScheme;
-    final color = isDark ? _lighten(domain.color) : domain.color;
     return Container(
       key: ValueKey('erp-domain-${domain.title}'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: domain.color.withValues(alpha: isDark ? 0.45 : 0.25)),
+        border: Border.all(color: scheme.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: domain.color.withValues(alpha: isDark ? 0.24 : 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(domain.icon, color: color),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(domain.title, style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 4),
-                    Text(domain.description, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                  ],
-                ),
-              ),
-            ],
+          Text(
+            domain.title.toUpperCase(),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: scheme.onSurfaceVariant),
           ),
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 4, children: [for (final module in modules) _moduleChip(context, module)]),
+          const SizedBox(height: 6),
+          LayoutBuilder(
+            builder: (context, constraints) => Wrap(
+              children: [
+                for (final module in modules)
+                  SizedBox(
+                    width: constraints.maxWidth / 4,
+                    child: _moduleTile(context, module, domain.color, badges[module.id] ?? 0),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );

@@ -9,6 +9,7 @@ import '../models/commande.dart';
 import '../services/api_service.dart';
 import '../utils/money_format.dart';
 import '../utils/csv_export.dart';
+import '../widgets/add_button.dart';
 import '../widgets/iso_calendar_picker.dart';
 import '../widgets/filter_styles.dart';
 import '../widgets/international_phone_field.dart';
@@ -197,12 +198,7 @@ class _CommandesScreenState extends State<CommandesScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'Nouvelle commande',
-                    onPressed: _showNouvelleCommandeDialog,
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.add_shopping_cart, size: 18),
-                  ),
+                  AddButton(tooltip: 'Nouvelle commande', icon: Icons.shopping_cart, onPressed: _showNouvelleCommandeDialog),
                 ],
               ),
             ),

@@ -78,6 +78,7 @@ const sourcesMouvement = <String, String>{
   'stock_sortie': 'Sortie de stock',
   'vente_cheptel': 'Vente d’animaux',
   'achat_cheptel': 'Achat d’animaux',
+  'reglement_dette': 'Règlement fournisseur',
   'correction': 'Correction',
 };
 
@@ -140,9 +141,9 @@ class Mouvement {
   bool get estDepense => source == 'depense';
   bool get lieAOperation {
     final ref = (raw['referenceType'] ?? '').toString().toLowerCase();
-    return const {'vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel'}
+    return const {'vente', 'vente_commande_payee', 'stock_entree', 'stock_sortie', 'vente_cheptel', 'achat_cheptel', 'reglement_dette'}
             .contains(source.toLowerCase()) ||
-        const {'commande', 'stock', 'cheptel'}.contains(ref);
+        const {'commande', 'stock', 'cheptel', 'dette'}.contains(ref);
   }
 
   /// Montant signé (+ entrée, − sortie).

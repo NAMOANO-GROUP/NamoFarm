@@ -6,6 +6,7 @@ import '../providers/admin_provider.dart';
 import '../providers/auth_provider.dart';
 import '../services/references_service.dart';
 import '../widgets/international_phone_field.dart';
+import '../widgets/add_button.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/number_field.dart';
 import '../utils/number_input.dart';
@@ -127,12 +128,7 @@ class _ConfigScreenState extends State<ConfigScreen>
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
               child: Align(
                 alignment: Alignment.centerRight,
-                child: IconButton.filled(
-                  tooltip: 'Ajouter utilisateur',
-                  onPressed: _showCreateUserDialog,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.person_add, size: 18),
-                ),
+                child: AddButton(tooltip: 'Ajouter utilisateur', icon: Icons.person, onPressed: _showCreateUserDialog),
               ),
             ),
             Expanded(child: _usersList(admin)),
@@ -707,11 +703,7 @@ class _ConfigScreenState extends State<ConfigScreen>
                     ),
                   ),
                   const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    onPressed: _showGenerateCodeDialog,
-                    icon: const Icon(Icons.add),
-                    label: const Text('Générer'),
-                  ),
+                  AddButton(tooltip: 'Générer un code', icon: Icons.vpn_key, onPressed: _showGenerateCodeDialog),
                 ],
               ),
             ),

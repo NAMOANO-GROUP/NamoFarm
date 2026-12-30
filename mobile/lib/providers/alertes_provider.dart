@@ -143,9 +143,9 @@ class AlertesProvider with ChangeNotifier {
     }
   }
 
-  Future<bool> mettreAJourAlerte(String id, Map<String, dynamic> data) async {
+  Future<bool> mettreAJourAlerte(String id, Map<String, dynamic> data, {bool serie = false}) async {
     try {
-      await ApiService.mettreAJourAlerte(id, data);
+      await ApiService.mettreAJourAlerte(id, data, serie: serie);
       await chargerAlertes(period: _todoPeriod);
       await chargerHistoriqueAlertes();
       return true;
@@ -283,10 +283,10 @@ class AlertesProvider with ChangeNotifier {
     return true;
   }
 
-  Future<bool> supprimer(Alerte a) async {
+  Future<bool> supprimer(Alerte a, {bool serie = false}) async {
     if (a.id == null || a.automatique) return false;
     try {
-      await ApiService.supprimerAlerte(a.id!);
+      await ApiService.supprimerAlerte(a.id!, serie: serie);
       await Future.wait([chargerAlertes(), chargerHistoriqueAlertes()]);
       return true;
     } catch (e) {

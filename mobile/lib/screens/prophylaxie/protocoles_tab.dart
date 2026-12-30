@@ -61,11 +61,11 @@ class ProtocolesTab extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
         children: [
           Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
+            alignment: Alignment.centerRight,
+            child: IconButton.filledTonal(
+              tooltip: 'Partir d’un modèle',
               onPressed: () => _depuisModele(context),
-              icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-              label: const Text('Partir d’un modèle'),
+              icon: const Icon(Icons.auto_awesome_outlined),
             ),
           ),
           const SizedBox(height: 8),

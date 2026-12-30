@@ -10,6 +10,7 @@ import '../../utils/bande_kpis.dart';
 import '../../utils/crm_labels.dart';
 import '../../utils/money_format.dart';
 import '../../utils/todo.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/bandes/bande_widgets.dart';
 import '../../widgets/crm/contact_widgets.dart';
 import '../../widgets/empty_state.dart';
@@ -331,7 +332,7 @@ class _TachesView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AlertesProvider>();
-    final ouvertes = provider.alertes.where((a) => a.bandeId == bande.id).toList()
+    final ouvertes = prochainesOccurrences(provider.alertes.where((a) => a.bandeId == bande.id).toList())
       ..sort((a, b) => a.dateEcheance.compareTo(b.dateEcheance));
     final faites = provider.historiqueAlertes.where((a) => a.bandeId == bande.id).toList()
       ..sort((a, b) => b.dateEcheance.compareTo(a.dateEcheance));
@@ -369,12 +370,7 @@ class _TachesView extends StatelessWidget {
               ),
               itemBuilder: (_) => [for (final m in todoModeles) PopupMenuItem(value: m, child: Text(m.titre))],
             ),
-            IconButton.filled(
-              tooltip: 'Nouvelle tâche',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.add_task, size: 18),
-              onPressed: () => showTodoDialog(context, bandeId: bande.id),
-            ),
+            AddButton(tooltip: 'Nouvelle tâche', icon: Icons.task_alt, onPressed: () => showTodoDialog(context, bandeId: bande.id)),
           ],
         ),
         const SizedBox(height: 8),

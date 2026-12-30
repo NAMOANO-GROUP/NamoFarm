@@ -7,6 +7,7 @@ import '../../providers/crm_provider.dart';
 import '../../utils/contact_launcher.dart';
 import '../../utils/crm_labels.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/crm/crm_charts.dart';
 import '../../widgets/crm/crm_widgets.dart';
 import '../../widgets/crm/tache_card.dart';
@@ -323,10 +324,10 @@ class _AujourdhuiCard extends StatelessWidget {
             Row(
               children: [
                 const Expanded(child: Text('Rien d’urgent. Profitez-en pour prospecter !')),
-                TextButton.icon(
+                AddButton(
+                  tooltip: 'Nouvelle tâche',
+                  icon: Icons.task_alt,
                   onPressed: () => showTacheDialog(context, echeance: DateTime.now()),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Tâche'),
                 ),
               ],
             )

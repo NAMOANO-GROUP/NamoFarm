@@ -7,21 +7,48 @@ const scope = require('../services/company_scope');
 let rows;
 let calls;
 let rpcError;
+let echecs;
+let nextId;
 
 supabase.getAdminClient = () => ({
   from(table) {
-    let result = rows[table];
-    let update = null;
+    const filtres = [];
+    let action = 'select';
+    let valeurs;
+    let max = Infinity;
+    const filtrer = (test_) => { filtres.push(test_); return query; };
+    const executer = () => {
+      if (echecs[action]) return { data: null, error: { message: echecs[action] } };
+      if (action === 'insert') {
+        const creees = [valeurs].flat().map((v) => ({ id: `n${String(nextId += 1).padStart(4, '0')}`, ...v }));
+        rows[table].push(...creees);
+        return { data: structuredClone(creees), error: null };
+      }
+      const trouvees = rows[table].filter((r) => filtres.every((f) => f(r)));
+      if (action === 'update') trouvees.forEach((r) => Object.assign(r, valeurs));
+      if (action === 'delete') rows[table] = rows[table].filter((r) => !trouvees.includes(r));
+      const page = [...trouvees].sort((a, b) => String(a.id).localeCompare(String(b.id))).slice(0, max);
+      return { data: structuredClone(page), error: null };
+    };
+    const un = async () => {
+      const { data, error } = executer();
+      return { data: data?.[0] ?? null, error };
+    };
     const query = {
       select() { return query; },
-      eq(key, value) { result = result.filter((r) => r[key] === value); return query; },
-      is(key, value) { result = result.filter((r) => r[key] === value); return query; },
-      update(data) { update = data; return query; },
-      async maybeSingle() {
-        const row = result[0];
-        if (row && update) Object.assign(row, update);
-        return { data: row ? structuredClone(row) : null, error: null };
-      },
+      order() { return query; },
+      limit(n) { max = n; return query; },
+      eq(key, value) { return filtrer((r) => r[key] === value); },
+      is(key, value) { return filtrer((r) => r[key] === value); },
+      neq(key, value) { return filtrer((r) => r[key] !== value); },
+      gt(key, value) { return filtrer((r) => r[key] > value); },
+      in(key, values) { return filtrer((r) => values.includes(r[key])); },
+      insert(data) { action = 'insert'; valeurs = data; return query; },
+      update(data) { action = 'update'; valeurs = data; return query; },
+      delete() { action = 'delete'; return query; },
+      single: un,
+      maybeSingle: un,
+      then(resolve, reject) { return Promise.resolve(executer()).then(resolve, reject); },
     };
     return query;
   },
@@ -62,6 +89,77 @@ test.beforeEach(() => {
   };
   calls = [];
   rpcError = null;
+  echecs = {};
+  nextId = 0;
+});
+
+async function creerSerie() {
+  rows.alertes = [];
+  const res = await request('/alertes', 'POST', {
+    titre: 'Pesée', message: 'M', dateEcheance: '2026-03-02T08:00:00', recurrence: 'quotidien',
+    recurrenceConfig: { nombre: 4 }, checklist: [{ titre: 'A', fait: true }],
+  });
+  assert.equal(res.status, 201);
+  return res.json();
+}
+
+test('série : création complète, modification par portée et suppression des seules actives', async () => {
+  const premiere = await creerSerie();
+  assert.equal(premiere.nombreOccurrences, 4);
+  assert.ok(premiere.serieId);
+  assert.deepEqual(rows.alertes.map((r) => r.checklist[0].fait), [true, false, false, false]);
+
+  rows.alertes[0].statut = 'faite';
+  rows.alertes[2].message = 'Exception';
+  const corps = { titre: 'Pesée hebdo', message: 'M', dateEcheance: rows.alertes[1].date_echeance };
+  let res = await request(`/alertes/${rows.alertes[1].id}?portee=serie`, 'PUT', corps);
+  assert.equal(res.status, 200);
+  assert.deepEqual(rows.alertes.map((r) => r.titre), ['Pesée', 'Pesée hebdo', 'Pesée hebdo', 'Pesée hebdo']);
+  assert.equal(rows.alertes[2].message, 'Exception');
+
+  res = await request(`/alertes/${rows.alertes[1].id}`, 'PUT', { titre: 'Seule', recurrence: 'aucune' });
+  assert.equal((await res.json()).recurrence, 'quotidien');
+  assert.equal(rows.alertes[2].titre, 'Pesée hebdo');
+
+  res = await request(`/alertes/${rows.alertes[1].id}?portee=serie`, 'DELETE');
+  assert.equal(res.status, 200);
+  assert.deepEqual(rows.alertes.map((r) => r.statut), ['faite']);
+});
+
+test('série : replanification sans recréer un jour terminé, annulée si la suppression échoue', async () => {
+  await creerSerie();
+  rows.alertes[2].statut = 'faite';
+  const url_ = `/alertes/${rows.alertes[1].id}?portee=serie`;
+  const corps = { dateEcheance: '2026-03-03T10:00:00.000Z' };
+  const avant = rows.alertes.map((r) => r.id);
+
+  echecs.delete = 'panne';
+  let res = await request(url_, 'PUT', corps);
+  assert.equal(res.status, 500);
+  // Le faux client refuse aussi le nettoyage : les anciennes lignes restent intactes.
+  assert.deepEqual(rows.alertes.slice(0, 4).map((r) => r.id), avant);
+  rows.alertes.length = 4;
+
+  echecs = {};
+  res = await request(url_, 'PUT', corps);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).dateEcheance, '2026-03-02T10:00:00.000Z');
+  assert.deepEqual(
+    rows.alertes.map((r) => `${r.statut} ${r.date_echeance.slice(5, 13)}`).sort(),
+    ['active 03-02T10', 'active 03-03T10', 'active 03-05T10', 'faite 03-04T08'],
+  );
+});
+
+test('série : terminer sans créer de suivante, et migration manquante signalée', async () => {
+  rows.alertes[0].serie_id = 's1';
+  let res = await request('/alertes/a1/fait', 'PUT');
+  assert.equal((await res.json()).prochaineId, null);
+  assert.equal(calls[0].args.p_prochaine, null);
+
+  echecs.insert = "Could not find the 'serie_id' column of 'alertes' in the schema cache";
+  res = await request('/alertes', 'POST', { titre: 'T', dateEcheance: '2026-03-02T08:00:00', recurrence: 'mensuel' });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).message, /add_series_taches/);
 });
 
 function request(path, method, body = {}) {

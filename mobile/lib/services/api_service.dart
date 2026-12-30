@@ -286,11 +286,12 @@ class ApiService {
   static Future<Map<String, dynamic>> marquerAlerteFaite(String id, {Map<String, dynamic>? data}) async =>
       Map<String, dynamic>.from(_ensureSuccess(await _put('/alertes/$id/fait', body: data ?? {})));
 
-  static Future<Map<String, dynamic>> mettreAJourAlerte(String id, Map<String, dynamic> data) async =>
-      Map<String, dynamic>.from(_ensureSuccess(await _put('/alertes/$id', body: data)));
+  /// [serie] : applique à toute la série d'une tâche périodique, sinon à la seule occurrence.
+  static Future<Map<String, dynamic>> mettreAJourAlerte(String id, Map<String, dynamic> data, {bool serie = false}) async =>
+      Map<String, dynamic>.from(_ensureSuccess(await _put('/alertes/$id${serie ? '?portee=serie' : ''}', body: data)));
 
-  static Future<void> supprimerAlerte(String id) async {
-    _ensureSuccess(await _delete('/alertes/$id'));
+  static Future<void> supprimerAlerte(String id, {bool serie = false}) async {
+    _ensureSuccess(await _delete('/alertes/$id${serie ? '?portee=serie' : ''}'));
   }
 
   /// Annule une fin de tâche (et supprime l'occurrence suivante d'une tâche périodique).
@@ -350,6 +351,17 @@ class ApiService {
     }
 
   // COMMANDES
+  // COMPTABILITE
+  static Future<dynamic> lireCompta(String chemin, [Map<String, String>? query]) async =>
+      _ensureSuccess(await _get('/comptabilite$chemin', query: query));
+
+  static Future<dynamic> envoyerCompta(String chemin, Map<String, dynamic> data, {bool modifier = false}) async {
+    final response = modifier
+        ? await _put('/comptabilite$chemin', body: data)
+        : await _post('/comptabilite$chemin', body: data);
+    return _ensureSuccess(response, accepted: const [200, 201]);
+  }
+
   static Future<List<dynamic>> getEmployesRh() async =>
       List<dynamic>.from(_ensureSuccess(await _get('/rh/employes')));
 

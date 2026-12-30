@@ -71,6 +71,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Paramètres de paie'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Ces taux ont été vérifiés'));
     await tester.tap(find.text('Ces taux ont été vérifiés'));
     await tester.ensureVisible(find.text('Enregistrer les paramètres'));
     await tester.tap(find.text('Enregistrer les paramètres'));
@@ -103,7 +104,7 @@ void main() {
     expect(find.text('Awa Test'), findsOneWidget);
     await tester.tap(find.text('Awa Test'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Ajouter une paie'));
+    await tester.tap(find.byTooltip('Ajouter une paie'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Salaire de base (FCFA)'), '100000');
     await tester.enterText(find.widgetWithText(TextFormField, 'Primes (FCFA)'), '5000');
@@ -125,8 +126,9 @@ void main() {
 
     await tester.tap(find.text('Congés et RTT'));
     await tester.pumpAndSettle();
-    expect(find.text('Congés disponibles : 4.50 j'), findsOneWidget);
-    await tester.tap(find.text('Ajouter une saisie'));
+    expect(find.text('Congés disponibles'), findsOneWidget);
+    expect(find.text('4,5 j'), findsOneWidget);
+    await tester.tap(find.byTooltip('Ajouter une saisie'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Date (AAAA-MM-JJ) *'), '2026-12-28');
     await tester.tap(find.text('Enregistrer'));

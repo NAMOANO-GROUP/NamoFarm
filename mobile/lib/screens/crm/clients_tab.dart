@@ -6,6 +6,7 @@ import '../../providers/clients_provider.dart';
 import '../../utils/contact_launcher.dart';
 import '../../utils/crm_labels.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/crm/crm_widgets.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/filter_styles.dart';
@@ -252,12 +253,7 @@ class _ClientsTabState extends State<ClientsTab> {
                   onPressed: () => afficherClientsArchives(context),
                   icon: const Icon(Icons.archive_outlined),
                 ),
-              IconButton.filled(
-                tooltip: 'Nouveau client',
-                onPressed: () => showClientFormDialog(context),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.person_add_alt_1, size: 18),
-              ),
+              AddButton(tooltip: 'Nouveau client', icon: Icons.person, onPressed: () => showClientFormDialog(context)),
             ],
           ),
         ),

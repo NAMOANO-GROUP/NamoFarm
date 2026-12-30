@@ -94,7 +94,128 @@ function resetChecklist(value) {
   return normalizeChecklist(value).map((item) => ({ ...item, fait: false }));
 }
 
+// Séries de tâches : toutes les occurrences sont créées à l'avance.
+const RECURRENCES = ['quotidien', 'hebdomadaire', 'bihebdomadaire', 'mensuel', 'annuel'];
+const MAX_OCCURRENCES = 400;
+const JOUR_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Lit une date reçue de l'application. Sans fuseau, elle est lue en UTC (comme le fait Supabase),
+ * pour que le résultat ne dépende pas du fuseau du serveur.
+ */
+function lireDate(value) {
+  if (value == null || value === '') return null;
+  let texte = value instanceof Date ? value.toISOString() : String(value);
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(texte)) texte += 'Z';
+  const date = new Date(texte);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function entierEntre(value, min, max) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
+
+/** Forme canonique d'une configuration de récurrence (valeurs vides retirées). */
+function normaliserConfig(config) {
+  const cfg = config && typeof config === 'object' ? { ...config } : {};
+  const jours = Array.isArray(cfg.joursSemaine)
+    ? [...new Set(cfg.joursSemaine.map(Number).filter((n) => entierEntre(n, 1, 7)))].sort()
+    : [];
+  if (jours.length) cfg.joursSemaine = jours;
+  else delete cfg.joursSemaine;
+  for (const [cle, max] of [['jourMois', 31], ['mois', 12]]) {
+    const n = entierEntre(cfg[cle], 1, max);
+    if (n) cfg[cle] = n;
+    else delete cfg[cle];
+  }
+  if (cfg.fin == null || cfg.fin === '') delete cfg.fin;
+  if (cfg.nombre == null || cfg.nombre === '') delete cfg.nombre;
+  else if (Number.isInteger(Number(cfg.nombre))) cfg.nombre = Number(cfg.nombre);
+  return cfg;
+}
+
+function dateDuMois(debut, annee, moisIndex, jour) {
+  const premier = new Date(debut);
+  premier.setUTCFullYear(annee, moisIndex, 1);
+  const dernier = new Date(Date.UTC(premier.getUTCFullYear(), premier.getUTCMonth() + 1, 0)).getUTCDate();
+  premier.setUTCDate(Math.min(jour, dernier));
+  return premier;
+}
+
+function* datesSerie(debut, recurrence, config) {
+  yield debut;
+  const jours = recurrence === 'hebdomadaire' ? config.joursSemaine : null;
+  const pas = { quotidien: 1, hebdomadaire: jours ? 1 : 7, bihebdomadaire: 14 }[recurrence];
+  for (let k = 1; ; k += 1) {
+    if (recurrence === 'mensuel') {
+      yield dateDuMois(debut, debut.getUTCFullYear(), debut.getUTCMonth() + k, config.jourMois);
+    } else if (recurrence === 'annuel') {
+      yield dateDuMois(debut, debut.getUTCFullYear() + k, config.mois - 1, config.jourMois);
+    } else {
+      const date = new Date(debut.getTime() + k * pas * JOUR_MS);
+      if (!jours || jours.includes(date.getUTCDay() || 7)) yield date;
+    }
+  }
+}
+
+/**
+ * Toutes les occurrences d'une série (fonction pure).
+ * La fin vient de `recurrenceConfig.fin` (AAAA-MM-JJ incluse) ou `.nombre`, sinon un an (5 ans en annuel).
+ * `joursExclus` : jours (AAAA-MM-JJ) déjà couverts, ni recréés ni comptés. `nombreMax` remplace `nombre`.
+ * Retourne { occurrences: [{ date_echeance, date_fin }], config } ou { erreur }.
+ */
+function genererOccurrences({ dateEcheance, dateFin, recurrence, recurrenceConfig, nombreMax, joursExclus = new Set() }) {
+  if (!RECURRENCES.includes(recurrence)) return { erreur: 'Récurrence invalide.' };
+  const debut = lireDate(dateEcheance);
+  if (!debut) return { erreur: 'Date d’échéance invalide.' };
+  const config = normaliserConfig(recurrenceConfig);
+  if (recurrence === 'mensuel' || recurrence === 'annuel') config.jourMois ??= debut.getUTCDate();
+  if (recurrence === 'annuel') config.mois ??= debut.getUTCMonth() + 1;
+
+  if (config.fin !== undefined) {
+    const fin = String(config.fin);
+    const date = new Date(`${fin}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fin) || Number.isNaN(date.getTime()) || !date.toISOString().startsWith(fin)) {
+      return { erreur: 'Date de fin de récurrence invalide.' };
+    }
+    if (fin < debut.toISOString().slice(0, 10)) {
+      return { erreur: 'La fin de la récurrence précède la date de début.' };
+    }
+  }
+  if (config.nombre !== undefined && !(Number.isInteger(config.nombre) && config.nombre >= 1)) {
+    return { erreur: 'Le nombre d’occurrences doit être un entier positif.' };
+  }
+
+  const limite = Math.min(nombreMax ?? config.nombre ?? MAX_OCCURRENCES, MAX_OCCURRENCES);
+  let horizon = null;
+  if (config.fin === undefined && config.nombre === undefined) {
+    horizon = dateDuMois(debut, debut.getUTCFullYear() + (recurrence === 'annuel' ? 5 : 1), debut.getUTCMonth(), debut.getUTCDate());
+  }
+  const fin = lireDate(dateFin);
+  const duree = fin ? fin.getTime() - debut.getTime() : null;
+
+  const occurrences = [];
+  let essais = 0;
+  for (const date of datesSerie(debut, recurrence, config)) {
+    essais += 1;
+    if (occurrences.length >= limite || essais > 5000) break;
+    if (horizon && date >= horizon) break;
+    const jour = date.toISOString().slice(0, 10);
+    if (config.fin !== undefined && jour > config.fin) break;
+    if (joursExclus.has(jour)) continue;
+    occurrences.push({
+      date_echeance: date.toISOString(),
+      date_fin: duree !== null && duree >= 0 ? new Date(date.getTime() + duree).toISOString() : null,
+    });
+  }
+  return { occurrences, config };
+}
+
 module.exports = {
+  lireDate,
+  normaliserConfig,
+  genererOccurrences,
   normalizeChecklist,
   resetChecklist,
   isMissingColumnError,

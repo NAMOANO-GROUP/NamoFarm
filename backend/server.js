@@ -71,6 +71,7 @@ const couveesRoutes = require('./routes/couvees');
 const santeRoutes = require('./routes/sante');
 const cheptelRoutes = require('./routes/cheptel');
 const rhRoutes = require('./routes/rh');
+const comptabiliteRoutes = require('./routes/comptabilite');
 
 async function actualiserStocksPlanifies(req, res, next) {
   try {
@@ -100,6 +101,7 @@ app.use('/api/reproduction', authenticate, couveesRoutes);
 app.use('/api/sante', authenticate, actualiserStocksPlanifies, santeRoutes);
 app.use('/api/cheptel', authenticate, cheptelRoutes);
 app.use('/api/rh', authenticate, rhRoutes);
+app.use('/api/comptabilite', authenticate, actualiserStocksPlanifies, comptabiliteRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/config', configRoutes);
 app.use('/api/onboarding-codes', onboardingCodesRoutes);

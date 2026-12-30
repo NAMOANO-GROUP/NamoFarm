@@ -37,6 +37,20 @@ Routes sous `/api/alertes` (`routes/alertes.js`), utilitaires partagés avec le 
 
 Base existante : exécuter `scripts/sql/add_alertes_planner.sql` (sans cette migration, ces trois champs ne sont pas enregistrés).
 
+### Séries récurrentes
+
+`POST /` avec une récurrence crée toutes les occurrences (même `serieId`) et renvoie la première avec
+`nombreOccurrences`. `recurrenceConfig.fin` (`AAAA-MM-JJ` incluse) ou `.nombre` borne la série ; sinon un an
+(5 ans en annuel), 400 occurrences au maximum.
+
+- `PUT /:id?portee=occurrence|serie` (défaut `occurrence`). En portée série, seuls les champs réellement modifiés
+  sont appliqués aux occurrences actives. Un changement de planification les recrée (les exceptions sont perdues,
+  les jours déjà faits ou ignorés ne sont pas recréés).
+- `DELETE /:id?portee=serie` supprime les occurrences actives et conserve l'historique.
+- Terminer une occurrence ne crée pas de suivante.
+
+Exécuter `scripts/sql/add_series_taches.sql` (convertit aussi les tâches récurrentes actives).
+
 ## Finance
 
 Routes sous `/api/finance` (`routes/finance.js`).
@@ -62,8 +76,9 @@ Routes sous `/api/finance` (`routes/finance.js`).
   les consommations de stock et les coûts fixes. Le taux d'éclosion concerne les couvées non annulées dont l'éclosion
   est saisie. Les valeurs de fertilité historiques ne peuvent pas être distinguées des valeurs supposées :
   les rapports les indiquent comme non vérifiées.
-- Une tâche récurrente et sa prochaine occurrence sont enregistrées ensemble. L'annulation refuse de supprimer une
-  occurrence déjà modifiée ; les anciennes séries sans lien fiable nécessitent une vérification manuelle.
+- Pour les anciennes tâches récurrentes hors série, la tâche et sa prochaine occurrence sont enregistrées ensemble.
+  L'annulation refuse de supprimer une occurrence déjà modifiée ; les anciennes tâches sans lien fiable nécessitent
+  une vérification manuelle.
 - Les pesées et relevés climatiques vérifient l'instantané du suivi avant écriture. Les modifications et suppressions
   de commandes non payées vérifient aussi leur instantané, y compris face à un paiement concurrent.
 - Les clients sont archivés et peuvent être rétablis sans supprimer leurs commandes ni leurs interactions. Le CA
@@ -100,6 +115,8 @@ Avant le déploiement, exécuter dans le SQL Editor Supabase :
 10. `scripts/sql/add_taches_crm_atomiques.sql` pour les tâches CRM dans les alertes.
 11. `scripts/sql/add_mouvements_stock_planifies.sql` pour les mouvements de stock futurs.
 12. `scripts/sql/add_sante_crm_fiabilite.sql` pour les événements sanitaires concurrents et les interactions CRM.
+13. `scripts/sql/add_series_taches.sql` pour les séries de tâches récurrentes. Le réexécuter si
+    `add_taches_recurrentes_atomiques.sql` est réexécuté.
 
 Lors du paiement d'une commande, l'application mobile vérifie les traitements de la bande et demande confirmation
 si un délai d'attente est en cours, si la bande est inconnue ou si la vérification échoue. La confirmation ne
@@ -137,3 +154,23 @@ Le script est relançable : le réexécuter après chaque mise à jour.
 
 Une saisie de congé par un administrateur ou gestionnaire vaut approbation. Aucun paiement ni écriture de trésorerie
 n'est créé. Les affectations et les demandes par les salariés ne sont pas disponibles.
+
+## Comptabilité
+
+Exécuter `scripts/sql/add_comptabilite.sql` (après `add_mouvements_atomiques.sql`) avant de déployer le backend. Le
+script est relançable. Routes sous `/api/comptabilite` ; les écritures et les états sont réservés aux administrateurs
+et gestionnaires de ferme.
+
+- **Factures** : créées à la demande depuis une commande, numérotées sans trou par année, avec PDF. Une facture émise
+  ne se modifie pas : elle s'annule avec un motif (pas d'avoirs partiels).
+- **Créances et dettes** : une créance disparaît quand la commande est marquée payée (pas de paiement partiel client).
+  Le règlement d'une dette fournisseur, saisi par l'utilisateur, crée la sortie de trésorerie.
+- **Écritures** : proposées à la demande à partir des factures, de la trésorerie, des dettes et des paies validées, en
+  brouillon. Seul l'utilisateur les valide ; une écriture validée est figée et se corrige par contre-passation.
+- **États** : balance, grand livre, compte de résultat, soldes intermédiaires de gestion et bilan, calculés sur les
+  écritures validées.
+
+**Limites** : les entrées de stock sont considérées comme payées comptant (ne pas les ressaisir en dette) ; la
+variation des stocks et les amortissements se saisissent à la main ; la TVA est désactivée par défaut, considérée comme
+incluse dans les prix, et la TVA déductible sur achats n'est pas ventilée. La présentation SYSCOHADA est simplifiée et
+les mentions légales des factures **n'ont pas été vérifiées** : faire contrôler par un comptable.

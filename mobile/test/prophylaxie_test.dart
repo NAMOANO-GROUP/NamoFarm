@@ -237,7 +237,7 @@ void main() {
       expect(find.text('HB1 · Eau de boisson'), findsOneWidget);
       expect(find.byTooltip('Nouveau protocole'), findsOneWidget);
 
-      await tester.tap(find.text('Partir d’un modèle'));
+      await tester.tap(find.byTooltip('Partir d’un modèle'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Poulet de chair 45 jours'));
       await tester.pumpAndSettle();

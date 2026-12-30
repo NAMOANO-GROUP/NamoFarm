@@ -86,6 +86,14 @@ class _FakeTodo extends AlertesProvider {
     return true;
   }
 
+  final List<Map<String, dynamic>> modifications = [];
+
+  @override
+  Future<bool> mettreAJourAlerte(String id, Map<String, dynamic> data, {bool serie = false}) async {
+    modifications.add({...data, 'portee': serie ? 'serie' : 'occurrence'});
+    return true;
+  }
+
   @override
   Future<bool> creerAlerte(Map<String, dynamic> data) async {
     created.add(data);
@@ -141,6 +149,31 @@ void main() {
     expect(provider.calls, contains('actualiser'));
   });
 
+  testWidgets('Série : renommer « Toute la série » ne replanifie pas', (tester) async {
+    _size(tester, const Size(800, 1400));
+    final date = _today().add(const Duration(days: 1, hours: 8));
+    final provider = _FakeTodo(ouvertes: [
+      Alerte(id: 'o1', titre: 'Peser', message: '', type: 'pesee', dateEcheance: date, recurrence: 'quotidien', serieId: 's'),
+    ]);
+    await tester.pumpWidget(_app(provider));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Peser'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Toute la série'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Titre *'), 'Peser le lot');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+
+    final envoi = provider.modifications.single;
+    expect(envoi['portee'], 'serie');
+    expect(envoi['titre'], 'Peser le lot');
+    for (final cle in ['dateEcheance', 'dateFin', 'recurrence', 'recurrenceConfig']) {
+      expect(envoi.containsKey(cle), isFalse, reason: cle);
+    }
+  });
+
   group('Logique Todo', () {
     test('filtrerTodo : échéances cumulables et Mes tâches', () {
       final taches = [
@@ -185,6 +218,20 @@ void main() {
       expect(taches.first['checklist'], hasLength(4));
       expect(taches.every((t) => t['bandeId'] == 'b1' && t['assigneA'] == 'Moussa'), isTrue);
       expect(taches.firstWhere((t) => t['titre'] == 'Pesée hebdomadaire')['recurrence'], 'hebdomadaire');
+    });
+
+    test('prochainesOccurrences : retards + prochaine date de chaque série', () {
+      Alerte occ(String id, DateTime date, [String? serie]) =>
+          Alerte(id: id, titre: id, message: '', type: 'autre', dateEcheance: date, serieId: serie);
+      final ids = prochainesOccurrences([
+        occ('retard', DateTime(2026, 10, 27), 's'),
+        occ('plus-tard', DateTime(2026, 11, 4), 's'),
+        occ('prochaine', DateTime(2026, 10, 29), 's'),
+        occ('simple', DateTime(2026, 12, 1)),
+      ], now: now)
+          .map((a) => a.id)
+          .toList();
+      expect(ids, ['retard', 'prochaine', 'simple']);
     });
 
     test('computeTodoEcheances : toute la journée et durée conservée', () {

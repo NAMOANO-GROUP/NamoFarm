@@ -4,6 +4,7 @@ import '../../models/client.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/fournisseurs_provider.dart';
 import '../../utils/contact_launcher.dart';
+import '../../widgets/add_button.dart';
 import '../../widgets/crm/crm_widgets.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/filter_styles.dart';
@@ -86,12 +87,7 @@ class _FournisseursTabState extends State<FournisseursTab> {
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton.filled(
-                tooltip: 'Nouveau fournisseur',
-                onPressed: () => showFournisseurFormDialog(context),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.add_business_outlined, size: 18),
-              ),
+              AddButton(tooltip: 'Nouveau fournisseur', icon: Icons.store, onPressed: () => showFournisseurFormDialog(context)),
             ],
           ),
         ),

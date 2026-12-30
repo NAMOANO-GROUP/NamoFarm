@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../utils/crm_labels.dart';
 import '../utils/csv_export.dart';
 import '../utils/todo.dart';
+import '../widgets/add_button.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/crm/kanban_board.dart';
 import '../widgets/empty_state.dart';
@@ -80,7 +81,8 @@ class _AlertesScreenState extends State<AlertesScreen> {
     }
     final res = await provider.terminer(a);
     if (!mounted) return;
-    final recurrente = a.recurrence != 'aucune' && a.recurrence.isNotEmpty;
+    // Sans série (données non migrées), la suivante est encore créée à la clôture.
+    final recurrente = a.recurrence != 'aucune' && res.prochaineId != null;
     showCrmSnack(
       context,
       !res.ok ? (provider.erreurAction ?? 'Mise à jour impossible') : (recurrente ? 'Tâche terminée · prochaine occurrence planifiée' : 'Tâche terminée 🎉'),
@@ -261,12 +263,13 @@ class _AlertesScreenState extends State<AlertesScreen> {
           final ouvertes = [...provider.alertes, ...provider.alertesAutomatiques];
           final terminees = [...provider.historiqueAlertes, ...provider.historiqueAlertesAutomatiques]
             ..sort((a, b) => b.dateEcheance.compareTo(a.dateEcheance));
-          final visibles = filtrerTodo(ouvertes, echeances: _echeances, mesTaches: _mesTaches, me: me);
+          final courantes = prochainesOccurrences(ouvertes);
+          final visibles = filtrerTodo(courantes, echeances: _echeances, mesTaches: _mesTaches, me: me);
           final loading = provider.isLoading && ouvertes.isEmpty && terminees.isEmpty;
 
           return Column(
             children: [
-              _toolbar(ouvertes, me),
+              _toolbar(courantes, me),
               if (loading) const LinearProgressIndicator(minHeight: 2),
               if (provider.erreursChargement.isNotEmpty)
                 MaterialBanner(
@@ -285,7 +288,7 @@ class _AlertesScreenState extends State<AlertesScreen> {
                         await provider.changerEcheance(a, newStart);
                       },
                     ),
-                  _Vue.graphiques => TodoChartsView(ouvertes: ouvertes, terminees: terminees),
+                  _Vue.graphiques => TodoChartsView(ouvertes: courantes, terminees: terminees),
                 },
               ),
             ],
@@ -318,12 +321,7 @@ class _AlertesScreenState extends State<AlertesScreen> {
             _filtreMenu(ouvertes, me),
             const SizedBox(width: 8),
           ],
-          IconButton.filled(
-            tooltip: 'Nouvelle tâche',
-            onPressed: () => showTodoDialog(context),
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.add_task, size: 18),
-          ),
+          AddButton(tooltip: 'Nouvelle tâche', icon: Icons.task_alt, onPressed: () => showTodoDialog(context)),
         ],
       ),
     );

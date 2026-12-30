@@ -5,7 +5,32 @@ const {
   resetChecklist,
   writeWithOptionalColumns,
   nextEcheance,
+  genererOccurrences,
 } = require('../services/task_utils');
+
+const jours = (resultat) => resultat.occurrences.map((o) => o.date_echeance.slice(0, 10));
+
+test('genererOccurrences : mensuel le 31 sans dérive, durée conservée', () => {
+  const r = genererOccurrences({
+    dateEcheance: '2026-01-31T08:00:00', dateFin: '2026-01-31T09:30:00',
+    recurrence: 'mensuel', recurrenceConfig: { nombre: 3 },
+  });
+  assert.deepEqual(jours(r), ['2026-01-31', '2026-02-28', '2026-03-31']);
+  assert.equal(r.config.jourMois, 31);
+  assert.equal(r.occurrences[1].date_fin, '2026-02-28T09:30:00.000Z');
+});
+
+test('genererOccurrences : horizon par défaut, fin incluse, plafond et fin invalide', () => {
+  const base = { dateEcheance: '2026-01-05T08:00:00Z' };
+  assert.equal(genererOccurrences({ ...base, recurrence: 'quotidien' }).occurrences.length, 365);
+  assert.equal(genererOccurrences({ ...base, recurrence: 'annuel' }).occurrences.length, 5);
+  assert.equal(genererOccurrences({ ...base, recurrence: 'quotidien', recurrenceConfig: { nombre: 9999 } }).occurrences.length, 400);
+  assert.deepEqual(
+    jours(genererOccurrences({ ...base, recurrence: 'hebdomadaire', recurrenceConfig: { joursSemaine: [1, 4], fin: '2026-01-12' } })),
+    ['2026-01-05', '2026-01-08', '2026-01-12'],
+  );
+  assert.match(genererOccurrences({ ...base, recurrence: 'quotidien', recurrenceConfig: { fin: '2026-01-04' } }).erreur, /précède/);
+});
 
 test('normalizeChecklist nettoie et limite les étapes', () => {
   assert.deepEqual(normalizeChecklist(null), []);

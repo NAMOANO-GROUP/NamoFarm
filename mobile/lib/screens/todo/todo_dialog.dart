@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -40,11 +41,33 @@ Future<List<Bande>> chargerBandesOuvertes() async {
 }
 
 /// Création (alerte == null), modification, ou conversion d'une tâche automatique en tâche modifiable.
+/// Pour une tâche périodique, demande d'abord (comme Outlook) quoi ouvrir.
 Future<bool> showTodoDialog(BuildContext context, {Alerte? alerte, DateTime? debut, String? bandeId}) async {
+  var serie = false;
+  if (alerte?.serieId != null && alerte!.modifiable) {
+    final choix = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Tâche périodique'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const ListTile(leading: Icon(Icons.event_outlined), title: Text('Cette tâche')),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const ListTile(leading: Icon(Icons.repeat), title: Text('Toute la série')),
+          ),
+        ],
+      ),
+    );
+    if (choix == null || !context.mounted) return false;
+    serie = choix;
+  }
   final saved = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _TodoDialog(alerte: alerte, debut: debut, bandeId: bandeId),
+    builder: (_) => _TodoDialog(alerte: alerte, debut: debut, bandeId: bandeId, serie: serie),
   );
   return saved == true;
 }
@@ -53,8 +76,9 @@ class _TodoDialog extends StatefulWidget {
   final Alerte? alerte;
   final DateTime? debut;
   final String? bandeId;
+  final bool serie;
 
-  const _TodoDialog({this.alerte, this.debut, this.bandeId});
+  const _TodoDialog({this.alerte, this.debut, this.bandeId, this.serie = false});
 
   @override
   State<_TodoDialog> createState() => _TodoDialogState();
@@ -82,6 +106,9 @@ class _TodoDialogState extends State<_TodoDialog> {
 
   bool get _isNew => _a == null;
   bool get _isAuto => _a?.automatique == true;
+  bool get _occurrenceSeule => _a?.serieId != null && !_isAuto && !widget.serie;
+  late final DateTime _debutInitial = _debut;
+  late final DateTime _finInitiale = _fin;
 
   static DateTime _defaultDebut() {
     final now = DateTime.now();
@@ -91,6 +118,9 @@ class _TodoDialogState extends State<_TodoDialog> {
   @override
   void initState() {
     super.initState();
+    // Figer les valeurs d'origine avant toute saisie.
+    _debutInitial;
+    _finInitiale;
     if (_isNew && _assigne.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _assigne.text = currentUserName(context);
@@ -144,7 +174,13 @@ class _TodoDialogState extends State<_TodoDialog> {
       _saving = true;
       _error = null;
     });
-    final e = computeTodoEcheances(_recurrence, _recurrenceConfig, _debut, _fin, _touteJournee);
+    // La première échéance n'est calculée qu'à la création d'une règle : sinon la date saisie fait foi.
+    final regleInchangee = !_isNew &&
+        !_isAuto &&
+        _recurrence == _a!.recurrence &&
+        mapEquals(_recurrenceConfig.map((k, v) => MapEntry(k, '$v')), _a.recurrenceConfig.map((k, v) => MapEntry(k, '$v')));
+    final e = computeTodoEcheances(
+        regleInchangee || _a?.serieId != null ? 'aucune' : _recurrence, _recurrenceConfig, _debut, _fin, _touteJournee);
     final payload = <String, dynamic>{
       'titre': _titre.text.trim(),
       'message': _message.text.trim(),
@@ -167,7 +203,16 @@ class _TodoDialogState extends State<_TodoDialog> {
       // Une tâche automatique convertie est considérée comme traitée.
       if (ok && _isAuto) await provider.marquerFaite(_a!);
     } else {
-      ok = await provider.mettreAJourAlerte(_a!.id!, payload);
+      if (_a!.serieId != null) {
+        // N'envoyer la planification que si elle change, pour ne pas replanifier la série inutilement.
+        if (_debut == _debutInitial && _fin == _finInitiale && _touteJournee == _a.touteJournee) {
+          payload..remove('dateEcheance')..remove('dateFin')..remove('touteJournee');
+        }
+        if (_occurrenceSeule || regleInchangee) {
+          payload..remove('recurrence')..remove('recurrenceConfig');
+        }
+      }
+      ok = await provider.mettreAJourAlerte(_a.id!, payload, serie: widget.serie);
     }
     if (!mounted) return;
     if (ok) {
@@ -185,14 +230,45 @@ class _TodoDialogState extends State<_TodoDialog> {
     final navigator = Navigator.of(context);
     final ok = await confirmAction(
       context,
-      title: 'Supprimer la tâche',
-      message: 'Supprimer « ${_a!.titre} » ? Cette action est définitive.',
+      title: widget.serie ? 'Supprimer la série' : 'Supprimer la tâche',
+      message: widget.serie
+          ? 'Supprimer toutes les occurrences à faire de « ${_a!.titre} » ? Les tâches terminées restent dans l’historique.'
+          : 'Supprimer « ${_a!.titre} » ? Cette action est définitive.',
       confirmLabel: 'Supprimer',
       destructive: true,
     );
     if (!ok) return;
-    final deleted = await provider.supprimer(_a);
+    final deleted = await provider.supprimer(_a, serie: widget.serie);
     if (deleted && mounted) navigator.pop(true);
+  }
+
+  Widget _finSerie() {
+    final fin = DateTime.tryParse('${_recurrenceConfig['fin'] ?? ''}');
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Répéter jusqu’au'),
+      subtitle: Text(fin != null
+          ? DateFormat('dd/MM/yyyy').format(fin)
+          : (_recurrence == 'annuel' ? 'Par défaut : 5 ans' : 'Par défaut : 1 an')),
+      trailing: fin == null
+          ? const Icon(Icons.event_repeat)
+          : IconButton(
+              tooltip: 'Retirer la date de fin',
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() => _recurrenceConfig = {..._recurrenceConfig}..remove('fin')),
+            ),
+      onTap: () async {
+        final date = await showIsoDatePicker(
+          context: context,
+          initialDate: fin ?? _debut.add(const Duration(days: 90)),
+          firstDate: _debut,
+          lastDate: _debut.add(const Duration(days: 3650)),
+        );
+        if (date == null || !mounted) return;
+        setState(() => _recurrenceConfig = {..._recurrenceConfig, 'fin': DateFormat('yyyy-MM-dd').format(date)}
+          ..remove('nombre'));
+      },
+    );
   }
 
   Widget _chips(List<CrmOption> options, String selected, ValueChanged<String> onSelect) => Wrap(
@@ -220,7 +296,9 @@ class _TodoDialogState extends State<_TodoDialog> {
     final faits = _checklist.where((c) => c.fait).length;
 
     return AlertDialog(
-      title: Text(_isNew ? 'Nouvelle tâche' : (_isAuto ? 'Convertir en tâche' : 'Modifier la tâche')),
+      title: Text(_isNew
+          ? 'Nouvelle tâche'
+          : (_isAuto ? 'Convertir en tâche' : (widget.serie ? 'Modifier la série' : 'Modifier la tâche'))),
       content: SizedBox(
         width: 540,
         child: SingleChildScrollView(
@@ -253,14 +331,29 @@ class _TodoDialogState extends State<_TodoDialog> {
                 decoration: const InputDecoration(labelText: 'Assignée à', prefixIcon: Icon(Icons.person_outline)),
               ),
               const FormSection('Planification', icon: Icons.event_outlined),
-              RecurrencePicker(
-                recurrence: _recurrence,
-                config: _recurrenceConfig,
-                onChanged: (r, c) => setState(() {
-                  _recurrence = r;
-                  _recurrenceConfig = c;
-                }),
-              ),
+              if (_occurrenceSeule)
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.repeat),
+                  title: Text('Tâche d’une série'),
+                  subtitle: Text('Les changements ne concernent que cette date.'),
+                )
+              else ...[
+                RecurrencePicker(
+                  recurrence: _recurrence,
+                  config: _recurrenceConfig,
+                  onChanged: (r, c) => setState(() {
+                    _recurrence = r;
+                    _recurrenceConfig = {
+                      ...c,
+                      if (r != 'aucune')
+                        for (final k in ['fin', 'nombre'])
+                          if (_recurrenceConfig[k] != null) k: _recurrenceConfig[k],
+                    };
+                  }),
+                ),
+                if (_recurrence != 'aucune') _finSerie(),
+              ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Toute la journée'),

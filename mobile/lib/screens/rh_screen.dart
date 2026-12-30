@@ -4,6 +4,10 @@ import 'package:intl/intl.dart';
 import '../services/api_service.dart';
 import '../utils/money_format.dart';
 import '../widgets/brand_logo.dart';
+import '../widgets/add_button.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/premium.dart';
+import '../widgets/status_pill.dart';
 
 class EmployeRh {
   final String id, nom, prenom, poste, telephone, dateEmbauche;
@@ -107,6 +111,7 @@ class _RhScreenState extends State<RhScreen> {
   List<EmployeRh> _employes = [];
   String? _erreur;
   bool _chargement = true;
+  String _recherche = '';
 
   @override
   void initState() {
@@ -141,6 +146,96 @@ class _RhScreenState extends State<RhScreen> {
     if (modifie == true && mounted) await _charger();
   }
 
+  Widget _carte(EmployeRh employe) {
+    final theme = Theme.of(context);
+    final initiales = [employe.prenom, employe.nom].map((s) => s.isEmpty ? '' : s[0].toUpperCase()).join();
+    return CarteP(
+      onTap: () => Navigator.push(context, MaterialPageRoute<void>(
+        builder: (_) => _DossierScreen(employe: employe, api: widget.api),
+      )),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          CircleAvatar(
+            radius: 24,
+            backgroundColor: theme.colorScheme.primaryContainer,
+            foregroundColor: theme.colorScheme.onPrimaryContainer,
+            child: Text(initiales, style: const TextStyle(fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${employe.prenom} ${employe.nom}',
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+              Text(employe.poste.isEmpty ? 'Poste non renseigné' : employe.poste,
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant)),
+            ]),
+          ),
+          IconButton(tooltip: 'Modifier le salarié', icon: const Icon(Icons.edit_outlined), onPressed: () => _formulaire(employe: employe)),
+        ]),
+        const SizedBox(height: 10),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          if (employe.dateSortie.isEmpty)
+            const StatusPill(label: 'En poste', color: Colors.green)
+          else
+            const StatusPill(label: 'Sorti', color: Colors.blueGrey),
+          if (employe.cadre) const StatusPill(label: 'Cadre', color: Colors.indigo),
+          if (employe.salaireBase == null) const StatusPill(label: 'Salaire à renseigner', color: Colors.orange),
+        ]),
+        const SizedBox(height: 10),
+        LigneValeur('Salaire de base', employe.salaireBase == null ? '—' : formatAmountFcfa(employe.salaireBase!)),
+        LigneValeur('Embauche', dateLongue(employe.dateEmbauche)),
+        LigneValeur('Téléphone', employe.telephone.isEmpty ? '—' : employe.telephone),
+      ]),
+    );
+  }
+
+  Widget _contenu() {
+    if (_chargement) return const Center(child: CircularProgressIndicator());
+    final presents = _employes.where((e) => e.dateSortie.isEmpty).toList();
+    final aCompleter = presents.where((e) => e.salaireBase == null).length;
+    final filtre = _recherche.trim().toLowerCase();
+    final visibles = _employes.where((e) => '${e.prenom} ${e.nom} ${e.poste}'.toLowerCase().contains(filtre)).toList();
+    return PageListe(children: [
+      if (_erreur != null) ...[
+        Bandeau('Erreur : $_erreur', icone: Icons.error_outline, couleur: Colors.red,
+            action: TextButton(onPressed: _charger, child: const Text('Réessayer'))),
+        const SizedBox(height: 12),
+      ],
+      if (_employes.isEmpty && _erreur == null)
+        const EmptyState(
+          icon: Icons.badge_outlined,
+          title: 'Aucun salarié enregistré.',
+          subtitle: 'Ajoutez un salarié : ses paies seront préparées en brouillon.',
+        )
+      else if (_employes.isNotEmpty) ...[
+        Grille(largeurMin: 230, children: [
+          Indicateur(libelle: 'Effectif présent', valeur: '${presents.length}', icone: Icons.groups_outlined),
+          Indicateur(
+            libelle: 'Salaires et primes par mois',
+            valeur: formatAmountFcfa(presents.fold<double>(0, (s, e) => s + (e.salaireBase == null ? 0 : e.salaireBase! + e.primesFixes))),
+            icone: Icons.payments_outlined,
+            couleur: Colors.indigo,
+          ),
+          Indicateur(
+            libelle: 'Fiches à compléter',
+            valeur: '$aCompleter',
+            icone: Icons.edit_note,
+            couleur: aCompleter == 0 ? Colors.green : Colors.orange,
+          ),
+        ]),
+        const TitreSection('Personnel', sousTitre: 'Paies préparées en brouillon, sans paiement ni écriture financière.'),
+        if (_employes.length > 6) ...[
+          TextField(
+            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Rechercher un salarié ou un poste'),
+            onChanged: (v) => setState(() => _recherche = v),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Grille(children: [for (final e in visibles) _carte(e)]),
+      ],
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -148,41 +243,13 @@ class _RhScreenState extends State<RhScreen> {
       actions: [
         IconButton(tooltip: 'Paramètres de paie', icon: const Icon(Icons.tune), onPressed: () => Navigator.push(context,
           MaterialPageRoute<void>(builder: (_) => _ParametresScreen(api: widget.api)))),
-        IconButton(tooltip: 'Ajouter un salarié', onPressed: () => _formulaire(), icon: const Icon(Icons.person_add_outlined)),
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: AddButton(tooltip: 'Ajouter un salarié', icon: Icons.person, onPressed: () => _formulaire()),
+        ),
       ],
     ),
-    body: RefreshIndicator(
-      onRefresh: _charger,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text('Personnel', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          const Text('Paies préparées automatiquement en brouillon, congés et RTT calculés. Aucun paiement ni écriture financière.'),
-          if (_erreur != null) ...[
-            const SizedBox(height: 12),
-            Text('Erreur : $_erreur', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            TextButton(onPressed: _charger, child: const Text('Réessayer')),
-          ],
-          if (_chargement) const Center(child: CircularProgressIndicator())
-          else if (_employes.isEmpty && _erreur == null)
-            const Padding(padding: EdgeInsets.symmetric(vertical: 32), child: Text('Aucun salarié enregistré.'))
-          else
-            for (final employe in _employes)
-              Card(child: ListTile(
-                title: Text('${employe.prenom} ${employe.nom}'),
-                subtitle: Text(employe.poste.isEmpty ? 'Poste non renseigné' : employe.poste),
-                leading: const Icon(Icons.person_outline),
-                trailing: IconButton(tooltip: 'Modifier le salarié', icon: const Icon(Icons.edit_outlined), onPressed: () => _formulaire(employe: employe)),
-                onTap: () async {
-                  await Navigator.push(context, MaterialPageRoute<void>(
-                    builder: (_) => _DossierScreen(employe: employe, api: widget.api),
-                  ));
-                },
-              )),
-        ],
-      ),
-    ),
+    body: RefreshIndicator(onRefresh: _charger, child: _contenu()),
   );
 }
 
@@ -239,23 +306,28 @@ class _EmployeDialogState extends State<_EmployeDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.employe == null ? 'Nouveau salarié' : 'Modifier le salarié'),
-    content: SizedBox(width: 420, child: Form(key: form, child: SingleChildScrollView(child: Column(
-      mainAxisSize: MainAxisSize.min, children: [
-        TextFormField(controller: prenom, decoration: const InputDecoration(labelText: 'Prénom *'), validator: _obligatoire),
-        TextFormField(controller: nom, decoration: const InputDecoration(labelText: 'Nom *'), validator: _obligatoire),
-        TextFormField(controller: poste, decoration: const InputDecoration(labelText: 'Poste')),
-        TextFormField(controller: telephone, decoration: const InputDecoration(labelText: 'Téléphone')),
-        TextFormField(controller: date, decoration: const InputDecoration(labelText: 'Date d’embauche (AAAA-MM-JJ) *'), validator: _date),
-        TextFormField(controller: salaire, keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Salaire de base mensuel (FCFA)', helperText: 'Active la paie automatique'),
-          validator: (v) => (v ?? '').trim().isEmpty ? null : _montantObligatoire(v)),
-        TextFormField(controller: primes, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Primes fixes (FCFA)'), validator: _montantObligatoire),
-        TextFormField(controller: retenues, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Retenues fixes (FCFA)'), validator: _montantObligatoire),
-        TextFormField(controller: charges, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Personnes à charge (IUTS)'),
-          validator: (v) => (int.tryParse((v ?? '').trim()) ?? -1) >= 0 ? null : 'Nombre entier requis'),
+    content: SizedBox(width: 560, child: Form(key: form, child: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 6),
+        Grille(largeurMin: 230, colonnesMax: 2, children: [
+          TextFormField(controller: prenom, decoration: const InputDecoration(labelText: 'Prénom *'), validator: _obligatoire),
+          TextFormField(controller: nom, decoration: const InputDecoration(labelText: 'Nom *'), validator: _obligatoire),
+          TextFormField(controller: poste, decoration: const InputDecoration(labelText: 'Poste')),
+          TextFormField(controller: telephone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Téléphone')),
+          _ChampDate(controller: date, libelle: 'Date d’embauche (AAAA-MM-JJ) *', validator: _date),
+          _ChampDate(controller: sortie, libelle: 'Date de sortie (facultative)', validator: (v) => (v ?? '').trim().isEmpty ? null : _date(v)),
+        ]),
+        const TitreSection('Rémunération'),
+        Grille(largeurMin: 230, colonnesMax: 2, children: [
+          TextFormField(controller: salaire, keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Salaire mensuel (FCFA)', helperText: 'Active la paie automatique'),
+            validator: (v) => (v ?? '').trim().isEmpty ? null : _montantObligatoire(v)),
+          TextFormField(controller: primes, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Primes fixes (FCFA)'), validator: _montantObligatoire),
+          TextFormField(controller: retenues, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Retenues fixes (FCFA)'), validator: _montantObligatoire),
+          TextFormField(controller: charges, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Personnes à charge (IUTS)'),
+            validator: (v) => (int.tryParse((v ?? '').trim()) ?? -1) >= 0 ? null : 'Nombre entier requis'),
+        ]),
         SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Cadre'), value: cadre, onChanged: (v) => setState(() => cadre = v)),
-        TextFormField(controller: sortie, decoration: const InputDecoration(labelText: 'Date de sortie (facultative)'),
-          validator: (v) => (v ?? '').trim().isEmpty ? null : _date(v)),
         if (erreur != null) Text(erreur!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
       ],
     )))),
@@ -285,6 +357,38 @@ String? _date(String? value) {
   return null;
 }
 
+String _jours(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : '$v'.replaceAll('.', ',');
+
+class _ChampDate extends StatelessWidget {
+  final TextEditingController controller;
+  final String libelle;
+  final FormFieldValidator<String> validator;
+  const _ChampDate({required this.controller, required this.libelle, required this.validator});
+
+  @override
+  Widget build(BuildContext context) => TextFormField(
+    controller: controller,
+    keyboardType: TextInputType.datetime,
+    validator: validator,
+    decoration: InputDecoration(
+      labelText: libelle,
+      suffixIcon: IconButton(
+        tooltip: 'Choisir dans le calendrier',
+        icon: const Icon(Icons.calendar_today_outlined),
+        onPressed: () async {
+          final d = await showDatePicker(
+            context: context,
+            initialDate: DateTime.tryParse(controller.text) ?? DateTime.now(),
+            firstDate: DateTime(1950),
+            lastDate: DateTime(2100),
+          );
+          if (d != null) controller.text = DateFormat('yyyy-MM-dd').format(d);
+        },
+      ),
+    ),
+  );
+}
+
 class _DossierScreen extends StatelessWidget {
   final EmployeRh employe;
   final RhApi api;
@@ -294,7 +398,10 @@ class _DossierScreen extends StatelessWidget {
     length: 2,
     child: Scaffold(
       appBar: AppBar(
-        title: Text('${employe.prenom} ${employe.nom}'),
+        title: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${employe.prenom} ${employe.nom}', overflow: TextOverflow.ellipsis),
+          if (employe.poste.isNotEmpty) Text(employe.poste, style: Theme.of(context).textTheme.bodySmall),
+        ]),
         bottom: const TabBar(tabs: [Tab(text: 'Paies'), Tab(text: 'Congés et RTT')]),
       ),
       body: TabBarView(children: [_PaiesVue(employe: employe, api: api), _CongesVue(employe: employe, api: api)]),
@@ -343,23 +450,48 @@ class _PaiesVueState extends State<_PaiesVue> {
     if (mounted) _reload();
   }
 
-  Widget _carte(PaieRh paie) => Card(child: Padding(
-    padding: const EdgeInsets.all(12),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('${paie.mois.substring(0, 7)} · ${paie.validee ? 'Validée' : 'Brouillon'}', style: Theme.of(context).textTheme.titleMedium),
-      Text('Base : ${formatAmountFcfa(paie.base)} · Primes : ${formatAmountFcfa(paie.primes)} · Retenues : ${formatAmountFcfa(paie.retenues)}'),
-      Text('CNSS salarié : ${formatAmountFcfa(paie.cnss)} · IUTS : ${formatAmountFcfa(paie.iuts)} · CNSS employeur : ${formatAmountFcfa(paie.cnssPatronale)}'),
-      Text('Net à payer : ${formatAmountFcfa(paie.net)}', style: const TextStyle(fontWeight: FontWeight.bold)),
-      if (!paie.validee) ...[
-        if (!paie.tauxConfirmes)
-          Text('Taux CNSS et IUTS à confirmer dans les paramètres.', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        Wrap(spacing: 8, children: [
-          TextButton(onPressed: () => _formulaire(paie), child: const Text('Corriger')),
-          FilledButton(onPressed: paie.tauxConfirmes ? () => _valider(paie) : null, child: const Text('Valider')),
+  Widget _carte(PaieRh paie) {
+    final theme = Theme.of(context);
+    return CarteP(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(
+            child: Text(moisLong(paie.mois), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+          ),
+          paie.validee
+              ? const StatusPill(label: 'Validée', color: Colors.green, icon: Icons.lock_outline)
+              : const StatusPill(label: 'Brouillon', color: Colors.orange, icon: Icons.edit_outlined),
         ]),
-      ],
-    ]),
-  ));
+        const SizedBox(height: 12),
+        Text('Net à payer', style: TextStyle(color: theme.colorScheme.onSurfaceVariant)),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(formatAmountFcfa(paie.net),
+              style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, color: theme.colorScheme.primary)),
+        ),
+        const Divider(height: 24),
+        LigneValeur('Salaire de base', formatAmountFcfa(paie.base)),
+        LigneValeur('Primes', formatAmountFcfa(paie.primes)),
+        LigneValeur('Retenues', formatAmountFcfa(paie.retenues)),
+        const Divider(height: 16),
+        LigneValeur('CNSS salarié', formatAmountFcfa(paie.cnss)),
+        LigneValeur('IUTS', formatAmountFcfa(paie.iuts)),
+        LigneValeur('CNSS employeur', formatAmountFcfa(paie.cnssPatronale)),
+        if (!paie.validee) ...[
+          if (!paie.tauxConfirmes) ...[
+            const SizedBox(height: 10),
+            const Bandeau('Taux CNSS et IUTS à confirmer dans les paramètres.', icone: Icons.warning_amber, couleur: Colors.orange),
+          ],
+          const SizedBox(height: 10),
+          Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 8, children: [
+            OutlinedButton(onPressed: () => _formulaire(paie), child: const Text('Corriger')),
+            FilledButton(onPressed: paie.tauxConfirmes ? () => _valider(paie) : null, child: const Text('Valider')),
+          ]),
+        ],
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<List<PaieRh>>(
@@ -372,11 +504,16 @@ class _PaiesVueState extends State<_PaiesVue> {
         ]));
       }
       final paies = snapshot.requireData;
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        OutlinedButton.icon(onPressed: _formulaire, icon: const Icon(Icons.add), label: const Text('Ajouter une paie')),
-        const SizedBox(height: 12),
-        if (paies.isEmpty) const Text('Aucune paie. Renseignez le salaire sur la fiche pour la préparation automatique.'),
-        for (final paie in paies) _carte(paie),
+      return PageListe(children: [
+        TitreSection('Bulletins de paie',
+            action: AddButton(tooltip: 'Ajouter une paie', icon: Icons.receipt_long, onPressed: _formulaire)),
+        if (paies.isEmpty)
+          const EmptyState(
+            icon: Icons.receipt_long_outlined,
+            title: 'Aucune paie.',
+            subtitle: 'Renseignez le salaire sur la fiche pour la préparation automatique.',
+          ),
+        Grille(children: [for (final paie in paies) _carte(paie)]),
       ]);
     },
   );
@@ -435,11 +572,13 @@ class _PaieDialogState extends State<_PaieDialog> {
     content: SizedBox(width: 420, child: Form(key: form, child: SingleChildScrollView(child: Column(
       mainAxisSize: MainAxisSize.min, children: [
         const Text('Montants en FCFA. Aucun paiement ne sera effectué.'),
+        const SizedBox(height: 12),
         TextFormField(controller: mois, enabled: widget.paie == null, decoration: const InputDecoration(labelText: 'Mois (AAAA-MM)'),
           validator: (v) => _date('${(v ?? '').trim()}-01')),
         for (final field in [(base, 'Salaire de base'), (primes, 'Primes'), (retenues, 'Retenues')])
-          TextFormField(controller: field.$1, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(labelText: '${field.$2} (FCFA)'), validator: _montantObligatoire),
+          Padding(padding: const EdgeInsets.only(top: 12), child: TextFormField(controller: field.$1,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(labelText: '${field.$2} (FCFA)'), validator: _montantObligatoire)),
         if (erreur != null) Text(erreur!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
       ],
     )))),
@@ -506,19 +645,40 @@ class _CongesVueState extends State<_CongesVue> {
       }
       final dossier = snapshot.requireData;
       final report = _nombre(dossier['report']);
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        Text('Congés disponibles : ${_texteMontant(_nombre(dossier['conges']))} j', style: Theme.of(context).textTheme.titleLarge),
-        if (report > 0) Text('Dont ${_texteMontant(report)} j reportés, à utiliser avant le 1er mars.'),
-        Text('RTT disponibles : ${_texteMontant(_nombre(dossier['rtt']))} j', style: Theme.of(context).textTheme.titleLarge),
-        const Text('Les saisies futures sont réservées sur les jours déjà acquis.'),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: _ajouter, icon: const Icon(Icons.add), label: const Text('Ajouter une saisie')),
-        for (final e in (dossier['evenements'] as List))
-          Card(child: ListTile(
-            title: Text(_typesEvenement[e['type']] ?? '${e['type']}'),
-            subtitle: Text(e['date_debut'] == e['date_fin'] ? '${e['date_debut']}' : '${e['date_debut']} au ${e['date_fin']}'),
-            trailing: IconButton(tooltip: 'Annuler la saisie', icon: const Icon(Icons.undo), onPressed: () => _annuler('${e['id']}')),
-          )),
+      final evenements = dossier['evenements'] as List;
+      return PageListe(children: [
+        Grille(largeurMin: 230, colonnesMax: 2, children: [
+          Indicateur(
+            libelle: 'Congés disponibles',
+            valeur: '${_jours(_nombre(dossier['conges']))} j',
+            icone: Icons.beach_access_outlined,
+            detail: report > 0 ? 'Dont ${_jours(report)} j à utiliser avant le 1er mars' : null,
+          ),
+          Indicateur(libelle: 'RTT disponibles', valeur: '${_jours(_nombre(dossier['rtt']))} j', icone: Icons.more_time, couleur: Colors.indigo),
+        ]),
+        TitreSection('Saisies', sousTitre: 'Les saisies futures sont réservées sur les jours déjà acquis.',
+            action: AddButton(tooltip: 'Ajouter une saisie', icon: Icons.event, onPressed: _ajouter)),
+        if (evenements.isEmpty) const EmptyState(icon: Icons.event_available_outlined, title: 'Aucune saisie.'),
+        Grille(children: [
+          for (final e in evenements)
+            CarteP(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              child: Row(children: [
+                Icon(e['type'] == 'dimanche_travaille' ? Icons.more_time : Icons.event_outlined,
+                    color: Theme.of(context).colorScheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(_typesEvenement[e['type']] ?? '${e['type']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text(e['date_debut'] == e['date_fin']
+                        ? dateLongue(e['date_debut'])
+                        : 'Du ${dateLongue(e['date_debut'])} au ${dateLongue(e['date_fin'])}'),
+                  ]),
+                ),
+                IconButton(tooltip: 'Annuler la saisie', icon: const Icon(Icons.undo), onPressed: () => _annuler('${e['id']}')),
+              ]),
+            ),
+        ]),
       ]);
     },
   );
@@ -573,10 +733,12 @@ class _EvenementDialogState extends State<_EvenementDialog> {
           items: [for (final t in _typesEvenement.entries) DropdownMenuItem(value: t.key, child: Text(t.value))],
           onChanged: (v) => setState(() => type = v!),
         ),
-        TextFormField(controller: debut, decoration: const InputDecoration(labelText: 'Date (AAAA-MM-JJ) *'), validator: _date),
-        if (type != 'dimanche_travaille')
-          TextFormField(controller: fin, decoration: const InputDecoration(labelText: 'Jusqu’au (facultatif)'),
-            validator: (v) => (v ?? '').trim().isEmpty ? null : _date(v)),
+        const SizedBox(height: 12),
+        _ChampDate(controller: debut, libelle: 'Date (AAAA-MM-JJ) *', validator: _date),
+        if (type != 'dimanche_travaille') ...[
+          const SizedBox(height: 12),
+          _ChampDate(controller: fin, libelle: 'Jusqu’au (facultatif)', validator: (v) => (v ?? '').trim().isEmpty ? null : _date(v)),
+        ],
         if (erreur != null) Text(erreur!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
       ],
     )))),
@@ -678,23 +840,44 @@ class _ParametresScreenState extends State<_ParametresScreen> {
         ? Center(child: erreur == null ? const CircularProgressIndicator() : Column(mainAxisSize: MainAxisSize.min, children: [
             Text('Chargement impossible : $erreur'), TextButton(onPressed: _charger, child: const Text('Réessayer')),
           ]))
-        : Form(key: form, child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Les valeurs proposées n’ont pas été vérifiées. Faites-les contrôler par votre comptable.'),
-              for (final entry in _champsTaux.entries)
-                TextFormField(controller: champs[entry.key], keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: entry.value), validator: _montantObligatoire),
-              TextFormField(controller: reductions, decoration: const InputDecoration(labelText: 'Réduction IUTS pour 1, 2, 3, 4 charges (%)'), validator: _obligatoire),
-              TextFormField(controller: tranches, minLines: 3, maxLines: null,
-                decoration: const InputDecoration(labelText: 'Tranches IUTS (jusqu’à : taux %)'), validator: _obligatoire),
-              TextFormField(controller: feries, minLines: 2, maxLines: null,
-                decoration: const InputDecoration(labelText: 'Jours fériés (un AAAA-MM-JJ par ligne)')),
-              CheckboxListTile(contentPadding: EdgeInsets.zero, value: verifie, onChanged: (v) => setState(() => verifie = v ?? false),
-                title: const Text('Ces taux ont été vérifiés')),
-              if (erreur != null) Text(erreur!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-              FilledButton(onPressed: saving ? null : save, child: const Text('Enregistrer les paramètres')),
-            ],
+        : Form(key: form, child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Center(
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Bandeau('Les valeurs proposées n’ont pas été vérifiées. Faites-les contrôler par votre comptable.',
+                    icone: Icons.warning_amber, couleur: Colors.orange),
+                _section('CNSS', [
+                  Grille(largeurMin: 260, colonnesMax: 2, children: [
+                    for (final cle in ['cnss_salarie', 'cnss_employeur', 'cnss_plafond', 'cnss_deductible_max']) _taux(cle),
+                  ]),
+                ]),
+                _section('IUTS', [
+                  Grille(largeurMin: 260, colonnesMax: 2, children: [_taux('abattement_cadre'), _taux('abattement_non_cadre')]),
+                  const SizedBox(height: 12),
+                  TextFormField(controller: reductions, decoration: const InputDecoration(labelText: 'Réduction IUTS pour 1, 2, 3, 4 charges (%)'), validator: _obligatoire),
+                  const SizedBox(height: 12),
+                  TextFormField(controller: tranches, minLines: 3, maxLines: null,
+                    decoration: const InputDecoration(labelText: 'Tranches IUTS (jusqu’à : taux %)'), validator: _obligatoire),
+                ]),
+                _section('Jours fériés', [
+                  TextFormField(controller: feries, minLines: 2, maxLines: null,
+                    decoration: const InputDecoration(labelText: 'Jours fériés (un AAAA-MM-JJ par ligne)')),
+                ]),
+                const SizedBox(height: 12),
+                CheckboxListTile(contentPadding: EdgeInsets.zero, value: verifie, onChanged: (v) => setState(() => verifie = v ?? false),
+                  title: const Text('Ces taux ont été vérifiés')),
+                if (erreur != null) Text(erreur!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                FilledButton(onPressed: saving ? null : save, child: const Text('Enregistrer les paramètres')),
+              ],
+            )),
           ))),
   );
+
+  Widget _taux(String cle) => TextFormField(controller: champs[cle], keyboardType: TextInputType.number,
+    decoration: InputDecoration(labelText: _champsTaux[cle]), validator: _montantObligatoire);
+
+  Widget _section(String titre, List<Widget> enfants) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    TitreSection(titre),
+    CarteP(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: enfants)),
+  ]);
 }
