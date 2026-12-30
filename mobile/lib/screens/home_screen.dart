@@ -35,6 +35,7 @@ class _ModuleItem {
   final bool adminOnly;
   final bool alwaysVisible;
   final List<String> roles;
+  final Color color;
 
   const _ModuleItem({
     required this.id,
@@ -42,24 +43,11 @@ class _ModuleItem {
     required this.desktopDestination,
     required this.mobileDestination,
     required this.permission,
+    required this.color,
     this.anyPermissions = const [],
     this.adminOnly = false,
     this.alwaysVisible = false,
     this.roles = const [],
-  });
-}
-
-class _ErpDomain {
-  final String title;
-  final IconData icon;
-  final Color color;
-  final List<String> moduleIds;
-
-  const _ErpDomain({
-    required this.title,
-    required this.icon,
-    required this.color,
-    required this.moduleIds,
   });
 }
 
@@ -121,6 +109,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final List<_ModuleItem> _modules = const [
     _ModuleItem(
       id: 'profil',
+      color: Color(0xFF546E7A),
       page: ProfileScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.account_circle_outlined), selectedIcon: Icon(Icons.account_circle), label: 'Profil'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.account_circle_outlined), selectedIcon: Icon(Icons.account_circle), label: 'Profil'),
@@ -128,6 +117,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'dashboard',
+      color: Color(0xFF546E7A),
       page: TableauDeBordScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Tableau de bord'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Tableau de bord'),
@@ -135,6 +125,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'bandes',
+      color: Color(0xFF1684B9),
       page: BandesScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.egg_outlined), selectedIcon: Icon(Icons.egg), label: 'Bandes'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.egg_outlined), selectedIcon: Icon(Icons.egg), label: 'Bandes'),
@@ -142,6 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'reproduction',
+      color: Color(0xFF1684B9),
       page: ReproductionScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.egg_alt_outlined), selectedIcon: Icon(Icons.egg_alt), label: 'Couvoir'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.egg_alt_outlined), selectedIcon: Icon(Icons.egg_alt), label: 'Couvoir'),
@@ -149,6 +141,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'sante',
+      color: Color(0xFF1684B9),
       page: SanteScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.vaccines_outlined), selectedIcon: Icon(Icons.vaccines), label: 'Prophylaxie'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.vaccines_outlined), selectedIcon: Icon(Icons.vaccines), label: 'Prophylaxie'),
@@ -156,6 +149,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'cheptel',
+      color: Color(0xFF1684B9),
       page: CheptelScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.pets_outlined), selectedIcon: Icon(Icons.pets), label: 'Cheptel'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.pets_outlined), selectedIcon: Icon(Icons.pets), label: 'Cheptel'),
@@ -163,6 +157,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'achats',
+      color: Color(0xFFC85A21),
       page: AchatsScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.shopping_basket_outlined), selectedIcon: Icon(Icons.shopping_basket), label: 'Achats'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.shopping_basket_outlined), selectedIcon: Icon(Icons.shopping_basket), label: 'Achats'),
@@ -172,6 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'todo',
+      color: Color(0xFFC63B4B),
       page: AlertesScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.notifications_outlined), selectedIcon: Icon(Icons.notifications), label: 'Todo list'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.notifications_outlined), selectedIcon: Icon(Icons.notifications), label: 'Todo'),
@@ -179,6 +175,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'crm',
+      color: Color(0xFF1764A8),
       page: CrmScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.people_outlined), selectedIcon: Icon(Icons.people), label: 'CRM'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.people_outlined), selectedIcon: Icon(Icons.people), label: 'CRM'),
@@ -186,6 +183,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'finance',
+      color: Color(0xFF008577),
       page: FinanceScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'Finance'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'Finance'),
@@ -193,6 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'comptabilite',
+      color: Color(0xFF008577),
       page: ComptabiliteScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book), label: 'Comptabilité'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book), label: 'Comptabilité'),
@@ -200,6 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'planification',
+      color: Color(0xFFC63B4B),
       page: PlanificationScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Planification'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Planification'),
@@ -207,6 +207,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'rh',
+      color: Color(0xFF86539B),
       page: RhScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Personnel et paie'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Personnel et paie'),
@@ -215,6 +216,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'config',
+      color: Color(0xFF546E7A),
       page: ConfigScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Config'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Config'),
@@ -223,6 +225,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
     _ModuleItem(
       id: 'aide',
+      color: Color(0xFF546E7A),
       page: HelpScreen(),
       desktopDestination: NavigationDestination(icon: Icon(Icons.help_outline), selectedIcon: Icon(Icons.help), label: 'Aide'),
       mobileDestination: NavigationDestination(icon: Icon(Icons.help_outline), selectedIcon: Icon(Icons.help), label: 'Aide'),
@@ -277,52 +280,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  static const _domains = [
-    _ErpDomain(
-      title: 'Production',
-      icon: Icons.agriculture_outlined,
-      color: Color(0xFF1684B9),
-      moduleIds: ['bandes', 'cheptel', 'reproduction', 'sante'],
-    ),
-    _ErpDomain(
-      title: 'Comptabilité Finance',
-      icon: Icons.account_balance_outlined,
-      color: Color(0xFF008577),
-      moduleIds: ['finance', 'comptabilite'],
-    ),
-    _ErpDomain(
-      title: 'Logistique Gestion des stocks',
-      icon: Icons.local_shipping_outlined,
-      color: Color(0xFFC85A21),
-      moduleIds: ['achats'],
-    ),
-    _ErpDomain(
-      title: 'Ventes CRM',
-      icon: Icons.handshake_outlined,
-      color: Color(0xFF1764A8),
-      moduleIds: ['crm'],
-    ),
-    _ErpDomain(
-      title: 'Ressources Humaines',
-      icon: Icons.groups_outlined,
-      color: Color(0xFF86539B),
-      moduleIds: ['rh'],
-    ),
-    _ErpDomain(
-      title: 'Management',
-      icon: Icons.view_kanban_outlined,
-      color: Color(0xFFC63B4B),
-      moduleIds: ['planification', 'todo'],
-    ),
-  ];
-
-  static const _general = _ErpDomain(
-    title: 'Général',
-    icon: Icons.tune,
-    color: Color(0xFF546E7A),
-    moduleIds: ['dashboard', 'profil', 'config', 'aide'],
-  );
-
   static const _jours = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
 
   void _ouvrirModule(String id) {
@@ -334,9 +291,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final prenom = (auth.user?['prenom'] ?? '').toString().trim();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final byId = {for (final module in modules) module.id: module};
     final alertes = context.watch<AlertesProvider?>();
-    final todo = byId.containsKey('todo') && alertes != null
+    final todo = modules.any((m) => m.id == 'todo') && alertes != null
         ? [...alertes.alertes, ...alertes.alertesAutomatiques].where((a) {
             final b = dueBucketFor(a.dateEcheance);
             return b == DueBucket.enRetard || b == DueBucket.aujourdhui;
@@ -349,8 +305,10 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final columns = constraints.maxWidth >= 1000 ? 3 : (constraints.maxWidth >= 650 ? 2 : 1);
-            final cardWidth = (constraints.maxWidth - 24 - (columns - 1) * 12) / columns;
+            final width = constraints.maxWidth;
+            final columns = width >= 1000 ? 8 : (width >= 650 ? 6 : (width >= 360 ? 4 : 3));
+            // Arrondi vers le bas pour qu'une erreur de virgule flottante ne renvoie pas une tuile à la ligne.
+            final tileWidth = ((width - 24) / columns).floorToDouble();
             return ListView(
               key: const ValueKey('erp-hub'),
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
@@ -383,18 +341,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
                 const SizedBox(height: 12),
                 Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
+                  runSpacing: 8,
                   children: [
-                    for (final domain in [..._domains, _general])
-                      if (domain.moduleIds.any(byId.containsKey))
-                        SizedBox(
-                          width: cardWidth,
-                          child: _domainCard(context, domain, [
-                            for (final module in modules)
-                              if (domain.moduleIds.contains(module.id)) module,
-                          ], badges: {'todo': todo.length}),
-                        ),
+                    for (final module in modules)
+                      SizedBox(
+                        width: tileWidth,
+                        child: _moduleTile(context, module, module.id == 'todo' ? todo.length : 0),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -451,8 +404,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _moduleTile(BuildContext context, _ModuleItem module, Color color, int badge) {
+  Widget _moduleTile(BuildContext context, _ModuleItem module, int badge) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final color = module.color;
     return InkWell(
       key: ValueKey('hub-module-${module.id}'),
       borderRadius: BorderRadius.circular(14),
@@ -487,41 +441,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _domainCard(BuildContext context, _ErpDomain domain, List<_ModuleItem> modules,
-      {Map<String, int> badges = const {}}) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      key: ValueKey('erp-domain-${domain.title}'),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            domain.title.toUpperCase(),
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 6),
-          LayoutBuilder(
-            builder: (context, constraints) => Wrap(
-              children: [
-                for (final module in modules)
-                  SizedBox(
-                    width: constraints.maxWidth / 4,
-                    child: _moduleTile(context, module, domain.color, badges[module.id] ?? 0),
-                  ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

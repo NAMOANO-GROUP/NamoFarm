@@ -97,21 +97,16 @@ void main() {
     expect(prefs.getStringList('nav.moduleOrder'), isNull);
   });
 
-  testWidgets('Accueil ERP : favoris enregistrés et domaines métiers', (tester) async {
+  testWidgets('Accueil : tous les boutons à la suite, dans l’ordre enregistré', (tester) async {
     await _pumpHome(tester, prefs: {'nav.moduleOrder': ['aide', 'crm']});
 
-    expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Comptabilité Finance')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Logistique Gestion des stocks')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Ventes CRM')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsOneWidget);
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('erp-domain-Management')), 200);
-    expect(find.byKey(const ValueKey('erp-domain-Management')), findsOneWidget);
-    // ListView paresseuse : le dernier bloc apparaît en faisant défiler.
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('erp-domain-Général')), 300);
+    Offset position(String id) => tester.getTopLeft(find.byKey(ValueKey('hub-module-$id')));
+    // Une seule grille : les favoris en tête, les suivants sur la même ligne.
+    expect(position('crm').dy, position('aide').dy);
+    expect(position('profil').dy, position('aide').dy);
+    expect(position('aide').dx, lessThan(position('crm').dx));
+    expect(position('crm').dx, lessThan(position('profil').dx));
     expect(find.text('Personnel et paie'), findsOneWidget);
-    await tester.drag(find.byKey(const ValueKey('erp-hub')), const Offset(0, 2000));
-    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Réorganiser les favoris'));
     await tester.pumpAndSettle();
@@ -120,25 +115,22 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Les domaines et modules respectent les permissions', (tester) async {
+  testWidgets('Les modules respectent les permissions', (tester) async {
     await _pumpHome(tester, auth: _ProductionOnly());
-    expect(find.byKey(const ValueKey('erp-domain-Production')), findsOneWidget);
-    expect(find.byKey(const ValueKey('erp-domain-Comptabilité Finance')), findsNothing);
-    expect(find.byKey(const ValueKey('erp-domain-Ventes CRM')), findsNothing);
-    expect(find.byKey(const ValueKey('hub-module-bandes')), findsWidgets);
+    expect(find.byKey(const ValueKey('hub-module-bandes')), findsOneWidget);
     expect(find.byKey(const ValueKey('hub-module-reproduction')), findsNothing);
+    expect(find.byKey(const ValueKey('hub-module-crm')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('La permission RH ne suffit pas pour un commercial', (tester) async {
     await _pumpHome(tester, auth: _Role('commercial'));
-    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsNothing);
+    expect(find.byKey(const ValueKey('hub-module-rh')), findsNothing);
   });
 
   testWidgets('Le gestionnaire a accès au personnel et à la paie', (tester) async {
     await _pumpHome(tester, auth: _Role('gestionnaire_ferme'));
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('hub-module-rh')), 200);
-    expect(find.byKey(const ValueKey('erp-domain-Ressources Humaines')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hub-module-rh')), findsOneWidget);
   });
 
   testWidgets('Accueil lisible en mode sombre sur petit écran avec texte agrandi', (tester) async {
